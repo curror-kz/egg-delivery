@@ -1,0 +1,599 @@
+/* 鸡蛋送货助手 — IndexedDB 数据层 */
+(function (global) {
+  'use strict';
+
+  const DB_NAME = 'egg_delivery';
+  const DB_VERSION = 1;
+  let dbPromise = null;
+
+  const DEFAULT_AREAS = [
+    { id: 'area-east', name: '东片', color: '#2563eb', bg: '#eff6ff', sortOrder: 10 },
+    { id: 'area-west', name: '西片', color: '#15803d', bg: '#f0fdf4', sortOrder: 20 },
+    { id: 'area-south', name: '南片', color: '#c2410c', bg: '#fff7ed', sortOrder: 30 },
+    { id: 'area-north', name: '北片', color: '#7e22ce', bg: '#faf5ff', sortOrder: 40 },
+    { id: 'area-center', name: '中片', color: '#0f766e', bg: '#f0fdfa', sortOrder: 50 }
+  ];
+
+  function requestPromise(request) {
+    return new Promise(function (resolve, reject) {
+      request.onsuccess = function () { resolve(request.result); };
+      request.onerror = function () { reject(request.error); };
+    });
+  }
+
+  function openDB() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise(function (resolve, reject) {
+      const request = indexedDB.open(DB_NAME, DB_VERSION);
+
+      request.onupgradeneeded = function () {
+        const db = request.result;
+        const tx = request.transaction;
+
+        if (!db.objectStoreNames.contains('areas')) {
+          const areas = db.createObjectStore('areas', { keyPath: 'id' });
+          areas.createIndex('by_sort', 'sortOrder', { unique: false });
+        }
+
+        if (!db.objectStoreNames.contains('customers')) {
+          const customers = db.createObjectStore('customers', { keyPath: 'id' });
+          customers.createIndex('by_name', 'name', { unique: false });
+          customers.createIndex('by_area', 'areaId', { unique: false });
+          customers.createIndex('by_archived', 'archived', { unique: false });
+        }
+
+        if (!db.objectStoreNames.contains('products')) {
+          const products = db.createObjectStore('products', { keyPath: 'id' });
+          products.createIndex('by_name', 'name', { unique: false });
+          products.createIndex('by_archived', 'archived', { unique: false });
+        }
+
+        if (!db.objectStoreNames.contains('customerPrices')) {
+          const prices = db.createObjectStore('customerPrices', { keyPath: 'id' });
+          prices.createIndex('by_customer', 'customerId', { unique: false });
+          prices.createIndex('by_product', 'productId', { unique: false });
+          prices.createIndex('by_customer_product_unit', ['customerId', 'productId', 'unit'], { unique: true });
+        }
+
+        if (!db.objectStoreNames.contains('orders')) {
+          const orders = db.createObjectStore('orders', { keyPath: 'id' });
+          orders.createIndex('by_customer_date', ['customerId', 'deliveryDate'], { unique: true });
+          orders.createIndex('by_deliveryDate', 'deliveryDate', { unique: false });
+          orders.createIndex('by_area_date', ['deliveryDate', 'areaId'], { unique: false });
+          orders.createIndex('by_date_seq', ['deliveryDate', 'seq'], { unique: false });
+          orders.createIndex('by_customer', 'customerId', { unique: false });
+        }
+
+        if (!db.objectStoreNames.contains('orderLines')) {
+          const lines = db.createObjectStore('orderLines', { keyPath: 'id' });
+          lines.createIndex('by_order', 'orderId', { unique: false });
+          lines.createIndex('by_order_product_unit', ['orderId', 'productId', 'unit'], { unique: true });
+        }
+
+        if (!db.objectStoreNames.contains('settings')) {
+          db.createObjectStore('settings', { keyPath: 'key' });
+        }
+
+        /* 首次建库：放 5 个示例片区 */
+        const areaStore = tx.objectStore('areas');
+        const countReq = areaStore.count();
+        countReq.onsuccess = function () {
+          if (countReq.result === 0) {
+            DEFAULT_AREAS.forEach(function (area) {
+              areaStore.add(area);
+            });
+          }
+        };
+      };
+
+      request.onsuccess = function () {
+        const db = request.result;
+        db.onversionchange = function () {
+          db.close();
+          global.dispatchEvent(new CustomEvent('egg-db-versionchange'));
+        };
+        resolve(db);
+      };
+
+      request.onerror = function () {
+        reject(request.error || new Error('数据库打开失败'));
+      };
+
+      request.onblocked = function () {
+        console.warn('数据库被其他窗口占用，请关闭其他页面后重试');
+      };
+    });
+    return dbPromise;
+  }
+
+  function runTransaction(storeNames, mode, executor) {
+    return openDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        let tx;
+        try {
+          tx = db.transaction(storeNames, mode);
+        } catch (err) {
+          reject(err);
+          return;
+        }
+
+        let settled = false;
+        let result;
+        const fail = function (err) {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+
+        tx.oncomplete = function () {
+          if (settled) return;
+          settled = true;
+          resolve(result);
+        };
+        tx.onerror = function () {
+          fail(tx.error || new Error('数据库操作失败'));
+        };
+        tx.onabort = function () {
+          fail(tx.error || new Error('数据库操作已取消'));
+        };
+
+        let started;
+        try {
+          started = executor(tx);
+        } catch (err) {
+          try { tx.abort(); } catch (e) { /* ignore */ }
+          fail(err);
+          return;
+        }
+
+        Promise.resolve(started).then(function (value) {
+          result = value;
+        }).catch(function (err) {
+          try { tx.abort(); } catch (e) { /* ignore */ }
+          fail(err);
+        });
+      });
+    });
+  }
+
+  function getAll(storeName, indexName, query) {
+    return runTransaction([storeName], 'readonly', function (tx) {
+      const store = tx.objectStore(storeName);
+      const source = indexName ? store.index(indexName) : store;
+      return requestPromise(source.getAll(query));
+    });
+  }
+
+  function getOne(storeName, key) {
+    return runTransaction([storeName], 'readonly', function (tx) {
+      return requestPromise(tx.objectStore(storeName).get(key));
+    });
+  }
+
+  function putOne(storeName, value) {
+    return runTransaction([storeName], 'readwrite', function (tx) {
+      return requestPromise(tx.objectStore(storeName).put(value));
+    });
+  }
+
+  function deleteOne(storeName, key) {
+    return runTransaction([storeName], 'readwrite', function (tx) {
+      return requestPromise(tx.objectStore(storeName).delete(key));
+    });
+  }
+
+  function getAreas() {
+    return getAll('areas').then(function (areas) {
+      return global.Core.sortAreas(areas);
+    });
+  }
+
+  function saveArea(area) {
+    return putOne('areas', area);
+  }
+
+  function deleteArea(id) {
+    return deleteOne('areas', id);
+  }
+
+  function getCustomers(includeArchived) {
+    return getAll('customers').then(function (list) {
+      if (!includeArchived) return list.filter(function (c) { return !c.archived; });
+      return list;
+    });
+  }
+
+  function getCustomer(id) {
+    return getOne('customers', id);
+  }
+
+  function saveCustomer(customer) {
+    return putOne('customers', customer);
+  }
+
+  function getProducts(includeArchived) {
+    return getAll('products').then(function (list) {
+      if (!includeArchived) return list.filter(function (p) { return !p.archived; });
+      return list;
+    });
+  }
+
+  function getProduct(id) {
+    return getOne('products', id);
+  }
+
+  function saveProduct(product) {
+    return putOne('products', product);
+  }
+
+  function saveProducts(products) {
+    return runTransaction(['products'], 'readwrite', function (tx) {
+      const store = tx.objectStore('products');
+      (products || []).forEach(function (product) {
+        store.put(product);
+      });
+    });
+  }
+
+  function getCustomerPrices(customerId) {
+    return getAll('customerPrices', 'by_customer', customerId);
+  }
+
+  function getAllCustomerPrices() {
+    return getAll('customerPrices');
+  }
+
+  function saveCustomerPrice(price) {
+    return putOne('customerPrices', price);
+  }
+
+  function deleteCustomerPrice(id) {
+    return deleteOne('customerPrices', id);
+  }
+
+  function getOrdersByDate(deliveryDate) {
+    return getAll('orders', 'by_deliveryDate', deliveryDate);
+  }
+
+  /* 含首尾两天，用于统计 */
+  function getOrdersBetween(startDate, endDate) {
+    return getAll('orders', 'by_deliveryDate', IDBKeyRange.bound(startDate, endDate));
+  }
+
+  /* 只取指定订单的明细：游标扫描，不在内存里保留全部明细 */
+  function getOrderLinesForOrders(orderIds) {
+    const ids = new Set(orderIds || []);
+    if (!ids.size) return Promise.resolve([]);
+    return runTransaction(['orderLines'], 'readonly', function (tx) {
+      return new Promise(function (resolve, reject) {
+        const rows = [];
+        const request = tx.objectStore('orderLines').openCursor();
+        request.onsuccess = function () {
+          const cursor = request.result;
+          if (!cursor) {
+            resolve(rows);
+            return;
+          }
+          if (ids.has(cursor.value.orderId)) rows.push(cursor.value);
+          cursor.continue();
+        };
+        request.onerror = function () {
+          reject(request.error);
+        };
+      });
+    });
+  }
+
+  function getOrder(id) {
+    return getOne('orders', id);
+  }
+
+  function getOrderLines(orderId) {
+    return getAll('orderLines', 'by_order', orderId);
+  }
+
+  function getOrdersByCustomer(customerId) {
+    return getAll('orders', 'by_customer', customerId);
+  }
+
+  function getOrderForCustomerDate(customerId, deliveryDate) {
+    return getAll('orders', 'by_customer_date', [customerId, deliveryDate]).then(function (list) {
+      return list[0] || null;
+    });
+  }
+
+  function getLastOrderForCustomer(customerId) {
+    return getOrdersByCustomer(customerId).then(function (orders) {
+      if (!orders.length) return null;
+      return orders.slice().sort(function (a, b) {
+        return String(b.deliveryDate || '').localeCompare(String(a.deliveryDate || ''));
+      })[0];
+    });
+  }
+
+  function getMaxSeq(deliveryDate, tripNo) {
+    const targetTrip = Math.max(1, Math.floor(Number(tripNo)) || 1);
+    return getAll('orders', 'by_deliveryDate', deliveryDate).then(function (orders) {
+      return orders.reduce(function (max, order) {
+        const orderTrip = Math.max(1, Math.floor(Number(order.tripNo)) || 1);
+        if (orderTrip !== targetTrip) return max;
+        return Math.max(max, Number(order.seq) || 0);
+      }, 0);
+    });
+  }
+
+  function saveOrder(order) {
+    return putOne('orders', order);
+  }
+
+  function saveOrders(orders) {
+    return runTransaction(['orders'], 'readwrite', function (tx) {
+      const store = tx.objectStore('orders');
+      (orders || []).forEach(function (order) {
+        store.put(order);
+      });
+    });
+  }
+
+  function saveOrderWithLines(order, lines) {
+    return runTransaction(['orders', 'orderLines'], 'readwrite', async function (tx) {
+      const orderStore = tx.objectStore('orders');
+      const lineStore = tx.objectStore('orderLines');
+      const lineIndex = lineStore.index('by_order');
+
+      await requestPromise(orderStore.put(order));
+
+      /* 先删旧明细，再写新明细 */
+      const oldKeys = await requestPromise(lineIndex.getAllKeys(order.id));
+      for (const key of oldKeys) {
+        await requestPromise(lineStore.delete(key));
+      }
+      for (const line of lines) {
+        await requestPromise(lineStore.put(line));
+      }
+      return order;
+    });
+  }
+
+  function deleteOrder(orderId) {
+    return runTransaction(['orders', 'orderLines'], 'readwrite', async function (tx) {
+      const orderStore = tx.objectStore('orders');
+      const lineStore = tx.objectStore('orderLines');
+      const lineIndex = lineStore.index('by_order');
+      const keys = await requestPromise(lineIndex.getAllKeys(orderId));
+      for (const key of keys) {
+        await requestPromise(lineStore.delete(key));
+      }
+      await requestPromise(orderStore.delete(orderId));
+      return true;
+    });
+  }
+
+  function getSetting(key, fallback) {
+    return getOne('settings', key).then(function (row) {
+      return row ? row.value : fallback;
+    });
+  }
+
+  function setSetting(key, value) {
+    return putOne('settings', { key: key, value: value, updatedAt: global.Core.nowISO() });
+  }
+
+  function getCounts() {
+    const names = ['areas', 'customers', 'products', 'customerPrices', 'orders', 'orderLines'];
+    return Promise.all(names.map(function (name) {
+      return runTransaction([name], 'readonly', function (tx) {
+        return requestPromise(tx.objectStore(name).count());
+      }).then(function (count) {
+        return [name, count];
+      });
+    })).then(function (pairs) {
+      const counts = {};
+      pairs.forEach(function (pair) { counts[pair[0]] = pair[1]; });
+      return counts;
+    });
+  }
+
+  function clearBusinessData() {
+    const names = ['customers', 'products', 'customerPrices', 'orders', 'orderLines'];
+    return runTransaction(names, 'readwrite', function (tx) {
+      names.forEach(function (name) {
+        tx.objectStore(name).clear();
+      });
+    });
+  }
+
+  function exportAll() {
+    const names = ['areas', 'customers', 'products', 'customerPrices', 'orders', 'orderLines', 'settings'];
+    return runTransaction(names, 'readonly', function (tx) {
+      return Promise.all(names.map(function (name) {
+        return requestPromise(tx.objectStore(name).getAll()).then(function (rows) {
+          return [name, rows];
+        });
+      })).then(function (pairs) {
+        const data = {};
+        pairs.forEach(function (pair) { data[pair[0]] = pair[1]; });
+        return data;
+      });
+    });
+  }
+
+  /* ---------------- 备份校验与恢复 ---------------- */
+
+  const BACKUP_STORES = ['areas', 'customers', 'products', 'customerPrices', 'orders', 'orderLines', 'settings'];
+  const STORE_LABELS = {
+    areas: '片区',
+    customers: '客户',
+    products: '品种',
+    customerPrices: '专属价',
+    orders: '订单',
+    orderLines: '订单明细',
+    settings: '设置'
+  };
+
+  function hasId(value) {
+    return typeof value === 'string' && value.trim() !== '';
+  }
+
+  function findDuplicateId(rows) {
+    const seen = new Set();
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (!row || typeof row !== 'object' || !hasId(row.id)) return 'id';
+      if (seen.has(row.id)) return 'duplicate-id';
+      seen.add(row.id);
+    }
+    return '';
+  }
+
+  /* 只校验，不写数据库；不合法时整份拒绝 */
+  function validateBackupData(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { ok: false, message: '备份内容不是有效的数据对象', counts: null };
+    }
+    for (let i = 0; i < BACKUP_STORES.length; i += 1) {
+      const name = BACKUP_STORES[i];
+      if (!Array.isArray(data[name])) {
+        return { ok: false, message: '备份里缺少“' + STORE_LABELS[name] + '”数据', counts: null };
+      }
+    }
+
+    const labels = ['areas', 'customers', 'products', 'customerPrices', 'settings'];
+    for (let i = 0; i < labels.length; i += 1) {
+      const name = labels[i];
+      if (name === 'settings') continue;
+      const duplicate = findDuplicateId(data[name]);
+      if (duplicate === 'id') {
+        return { ok: false, message: STORE_LABELS[name] + '数据不完整（缺少 id）', counts: null };
+      }
+      if (duplicate === 'duplicate-id') {
+        return { ok: false, message: STORE_LABELS[name] + '数据里有重复的 id', counts: null };
+      }
+    }
+
+    const orderIds = new Set();
+    const customerDates = new Set();
+    for (let i = 0; i < data.orders.length; i += 1) {
+      const order = data.orders[i];
+      if (!order || typeof order !== 'object' || !hasId(order.id) || !hasId(order.customerId) ||
+          !global.Core.isDateString(order.deliveryDate)) {
+        return { ok: false, message: '订单数据不完整（需要 id、客户、送货日期）', counts: null };
+      }
+      if (orderIds.has(order.id)) {
+        return { ok: false, message: '订单数据里有重复的 id', counts: null };
+      }
+      orderIds.add(order.id);
+      const customerDate = order.customerId + '|' + order.deliveryDate;
+      if (customerDates.has(customerDate)) {
+        return { ok: false, message: '同一个客户同一天有两张订单', counts: null };
+      }
+      customerDates.add(customerDate);
+    }
+
+    const lineKeys = new Set();
+    for (let i = 0; i < data.orderLines.length; i += 1) {
+      const line = data.orderLines[i];
+      if (!line || typeof line !== 'object' || !hasId(line.id) || !hasId(line.orderId)) {
+        return { ok: false, message: '订单明细数据不完整（缺少 id 或订单号）', counts: null };
+      }
+      if (!orderIds.has(line.orderId)) {
+        return { ok: false, message: '订单明细找不到对应的订单', counts: null };
+      }
+      const lineKey = line.id;
+      if (lineKeys.has(lineKey)) {
+        return { ok: false, message: '订单明细里有重复的 id', counts: null };
+      }
+      lineKeys.add(lineKey);
+    }
+
+    const lineProductKeys = new Set();
+    for (let i = 0; i < data.orderLines.length; i += 1) {
+      const line = data.orderLines[i];
+      const key = line.orderId + '|' + (line.productId || '') + '|' + (line.unit || '');
+      if (lineProductKeys.has(key)) {
+        return { ok: false, message: '同一张订单里有重复的品种明细', counts: null };
+      }
+      lineProductKeys.add(key);
+    }
+
+    const priceKeys = new Set();
+    for (let i = 0; i < data.customerPrices.length; i += 1) {
+      const price = data.customerPrices[i];
+      const key = (price.customerId || '') + '|' + (price.productId || '') + '|' + (price.unit || '');
+      if (priceKeys.has(key)) {
+        return { ok: false, message: '同一个客户同一个品种同一个单位有重复的专属价', counts: null };
+      }
+      priceKeys.add(key);
+    }
+
+    const settingKeys = new Set();
+    for (let i = 0; i < data.settings.length; i += 1) {
+      const setting = data.settings[i];
+      if (!setting || typeof setting !== 'object' || !hasId(setting.key)) {
+        return { ok: false, message: '设置数据不完整（缺少 key）', counts: null };
+      }
+      if (settingKeys.has(setting.key)) {
+        return { ok: false, message: '设置数据里有重复的 key', counts: null };
+      }
+      settingKeys.add(setting.key);
+    }
+
+    const counts = {};
+    BACKUP_STORES.forEach(function (name) {
+      counts[name] = data[name].length;
+    });
+    return { ok: true, message: '', counts: counts };
+  }
+
+  /* 覆盖恢复：一个事务里清空 7 个 store 再写入；任何失败整体回滚 */
+  function restoreAll(data) {
+    return runTransaction(BACKUP_STORES, 'readwrite', function (tx) {
+      BACKUP_STORES.forEach(function (name) {
+        const store = tx.objectStore(name);
+        store.clear();
+        (data[name] || []).forEach(function (row) {
+          store.put(row);
+        });
+      });
+    });
+  }
+
+  global.DB = {
+    openDB: openDB,
+    DEFAULT_AREAS: DEFAULT_AREAS,
+    getAreas: getAreas,
+    saveArea: saveArea,
+    deleteArea: deleteArea,
+    getCustomers: getCustomers,
+    getCustomer: getCustomer,
+    saveCustomer: saveCustomer,
+    getProducts: getProducts,
+    getProduct: getProduct,
+    saveProduct: saveProduct,
+    saveProducts: saveProducts,
+    getCustomerPrices: getCustomerPrices,
+    getAllCustomerPrices: getAllCustomerPrices,
+    saveCustomerPrice: saveCustomerPrice,
+    deleteCustomerPrice: deleteCustomerPrice,
+    getOrdersByDate: getOrdersByDate,
+    getOrdersBetween: getOrdersBetween,
+    getOrderLinesForOrders: getOrderLinesForOrders,
+    getOrder: getOrder,
+    getOrderLines: getOrderLines,
+    getOrdersByCustomer: getOrdersByCustomer,
+    getOrderForCustomerDate: getOrderForCustomerDate,
+    getLastOrderForCustomer: getLastOrderForCustomer,
+    getMaxSeq: getMaxSeq,
+    saveOrder: saveOrder,
+    saveOrders: saveOrders,
+    saveOrderWithLines: saveOrderWithLines,
+    deleteOrder: deleteOrder,
+    getSetting: getSetting,
+    setSetting: setSetting,
+    getCounts: getCounts,
+    clearBusinessData: clearBusinessData,
+    exportAll: exportAll,
+    validateBackupData: validateBackupData,
+    restoreAll: restoreAll
+  };
+})(window);
