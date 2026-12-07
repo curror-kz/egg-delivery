@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.5.0';
+  const APP_VERSION = '0.5.1';
   const DRAFT_KEY = 'egg_draft_v2';
   const RECENT_KEY = 'egg_recent_customers_v1';
 

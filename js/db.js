@@ -95,8 +95,17 @@
 
       request.onsuccess = function () {
         const db = request.result;
+        const dropConnection = function () {
+          /* 连接被其他页面/版本关闭后，丢掉缓存，下一次操作重新打开 */
+          dbPromise = null;
+        };
         db.onversionchange = function () {
           db.close();
+          dropConnection();
+          global.dispatchEvent(new CustomEvent('egg-db-versionchange'));
+        };
+        db.onclose = function () {
+          dropConnection();
           global.dispatchEvent(new CustomEvent('egg-db-versionchange'));
         };
         resolve(db);
@@ -113,52 +122,69 @@
     return dbPromise;
   }
 
+  function isClosingError(err) {
+    if (!err) return false;
+    return err.name === 'InvalidStateError' ||
+      /database connection is closing|connection is closing/i.test(String(err.message || ''));
+  }
+
+  function runTransactionOnce(db, storeNames, mode, executor) {
+    return new Promise(function (resolve, reject) {
+      let tx;
+      try {
+        tx = db.transaction(storeNames, mode);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+
+      let settled = false;
+      let result;
+      const fail = function (err) {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
+      tx.oncomplete = function () {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
+      tx.onerror = function () {
+        fail(tx.error || new Error('数据库操作失败'));
+      };
+      tx.onabort = function () {
+        fail(tx.error || new Error('数据库操作已取消'));
+      };
+
+      let started;
+      try {
+        started = executor(tx);
+      } catch (err) {
+        try { tx.abort(); } catch (e) { /* ignore */ }
+        fail(err);
+        return;
+      }
+
+      Promise.resolve(started).then(function (value) {
+        result = value;
+      }).catch(function (err) {
+        try { tx.abort(); } catch (e) { /* ignore */ }
+        fail(err);
+      });
+    });
+  }
+
   function runTransaction(storeNames, mode, executor) {
     return openDB().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        let tx;
-        try {
-          tx = db.transaction(storeNames, mode);
-        } catch (err) {
-          reject(err);
-          return;
-        }
-
-        let settled = false;
-        let result;
-        const fail = function (err) {
-          if (settled) return;
-          settled = true;
-          reject(err);
-        };
-
-        tx.oncomplete = function () {
-          if (settled) return;
-          settled = true;
-          resolve(result);
-        };
-        tx.onerror = function () {
-          fail(tx.error || new Error('数据库操作失败'));
-        };
-        tx.onabort = function () {
-          fail(tx.error || new Error('数据库操作已取消'));
-        };
-
-        let started;
-        try {
-          started = executor(tx);
-        } catch (err) {
-          try { tx.abort(); } catch (e) { /* ignore */ }
-          fail(err);
-          return;
-        }
-
-        Promise.resolve(started).then(function (value) {
-          result = value;
-        }).catch(function (err) {
-          try { tx.abort(); } catch (e) { /* ignore */ }
-          fail(err);
-        });
+      return runTransactionOnce(db, storeNames, mode, executor);
+    }).catch(function (err) {
+      if (!isClosingError(err)) throw err;
+      /* 连接被其他页面关闭：重开一次再执行 */
+      dbPromise = null;
+      return openDB().then(function (db) {
+        return runTransactionOnce(db, storeNames, mode, executor);
       });
     });
   }
