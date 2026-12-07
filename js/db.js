@@ -3,7 +3,7 @@
   'use strict';
 
   const DB_NAME = 'egg_delivery';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   let dbPromise = null;
 
   const DEFAULT_AREAS = [
@@ -26,7 +26,7 @@
     dbPromise = new Promise(function (resolve, reject) {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
 
-      request.onupgradeneeded = function () {
+      request.onupgradeneeded = function (event) {
         const db = request.result;
         const tx = request.transaction;
 
@@ -57,11 +57,18 @@
 
         if (!db.objectStoreNames.contains('orders')) {
           const orders = db.createObjectStore('orders', { keyPath: 'id' });
-          orders.createIndex('by_customer_date', ['customerId', 'deliveryDate'], { unique: true });
+          orders.createIndex('by_customer_date', ['customerId', 'deliveryDate'], { unique: false });
           orders.createIndex('by_deliveryDate', 'deliveryDate', { unique: false });
           orders.createIndex('by_area_date', ['deliveryDate', 'areaId'], { unique: false });
           orders.createIndex('by_date_seq', ['deliveryDate', 'seq'], { unique: false });
           orders.createIndex('by_customer', 'customerId', { unique: false });
+        } else if (event.oldVersion < 2) {
+          /* v1 -> v2：允许同一客户同一天多张订单，把唯一索引改成普通索引 */
+          const orders = tx.objectStore('orders');
+          if (orders.indexNames.contains('by_customer_date')) {
+            orders.deleteIndex('by_customer_date');
+          }
+          orders.createIndex('by_customer_date', ['customerId', 'deliveryDate'], { unique: false });
         }
 
         if (!db.objectStoreNames.contains('orderLines')) {
@@ -296,9 +303,20 @@
     return getAll('orders', 'by_customer', customerId);
   }
 
-  function getOrderForCustomerDate(customerId, deliveryDate) {
+  function getOrdersForCustomerDate(customerId, deliveryDate) {
     return getAll('orders', 'by_customer_date', [customerId, deliveryDate]).then(function (list) {
-      return list[0] || null;
+      return list.slice().sort(function (a, b) {
+        const dateCmp = String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+        if (dateCmp) return dateCmp;
+        return String(a.id || '').localeCompare(String(b.id || ''));
+      });
+    });
+  }
+
+  /* 兼容旧调用：同一个客户同一天有多张时返回最新一张 */
+  function getOrderForCustomerDate(customerId, deliveryDate) {
+    return getOrdersForCustomerDate(customerId, deliveryDate).then(function (list) {
+      return list.length ? list[list.length - 1] : null;
     });
   }
 
@@ -306,7 +324,11 @@
     return getOrdersByCustomer(customerId).then(function (orders) {
       if (!orders.length) return null;
       return orders.slice().sort(function (a, b) {
-        return String(b.deliveryDate || '').localeCompare(String(a.deliveryDate || ''));
+        const dateCmp = String(b.deliveryDate || '').localeCompare(String(a.deliveryDate || ''));
+        if (dateCmp) return dateCmp;
+        const createdCmp = String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+        if (createdCmp) return createdCmp;
+        return String(b.id || '').localeCompare(String(a.id || ''));
       })[0];
     });
   }
@@ -472,7 +494,6 @@
     }
 
     const orderIds = new Set();
-    const customerDates = new Set();
     for (let i = 0; i < data.orders.length; i += 1) {
       const order = data.orders[i];
       if (!order || typeof order !== 'object' || !hasId(order.id) || !hasId(order.customerId) ||
@@ -482,12 +503,17 @@
       if (orderIds.has(order.id)) {
         return { ok: false, message: '订单数据里有重复的 id', counts: null };
       }
-      orderIds.add(order.id);
-      const customerDate = order.customerId + '|' + order.deliveryDate;
-      if (customerDates.has(customerDate)) {
-        return { ok: false, message: '同一个客户同一天有两张订单', counts: null };
+      if (order.cash !== undefined && typeof order.cash !== 'boolean') {
+        return { ok: false, message: '订单的收款标记不是有效值', counts: null };
       }
-      customerDates.add(customerDate);
+      orderIds.add(order.id);
+    }
+
+    for (let i = 0; i < data.customers.length; i += 1) {
+      const customer = data.customers[i];
+      if (customer && customer.cash !== undefined && typeof customer.cash !== 'boolean') {
+        return { ok: false, message: '客户的收款标记不是有效值', counts: null };
+      }
     }
 
     const lineKeys = new Set();
@@ -498,6 +524,10 @@
       }
       if (!orderIds.has(line.orderId)) {
         return { ok: false, message: '订单明细找不到对应的订单', counts: null };
+      }
+      if (line.amount !== undefined && line.amount !== null && line.amount !== '' &&
+          (!Number.isFinite(Number(line.amount)) || Number(line.amount) < 0)) {
+        return { ok: false, message: '订单明细的金额不是有效值', counts: null };
       }
       const lineKey = line.id;
       if (lineKeys.has(lineKey)) {
@@ -581,6 +611,7 @@
     getOrder: getOrder,
     getOrderLines: getOrderLines,
     getOrdersByCustomer: getOrdersByCustomer,
+    getOrdersForCustomerDate: getOrdersForCustomerDate,
     getOrderForCustomerDate: getOrderForCustomerDate,
     getLastOrderForCustomer: getLastOrderForCustomer,
     getMaxSeq: getMaxSeq,

@@ -1,5 +1,5 @@
 /* 鸡蛋送货助手 — Service Worker：联网优先，断网用缓存 */
-const CACHE_NAME = 'egg-delivery-v0.4.0';
+const CACHE_NAME = 'egg-delivery-v0.5.0';
 const PRECACHE = [
   './',
   './index.html',

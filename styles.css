@@ -660,9 +660,9 @@ body.has-actionbar .view { padding-bottom: calc(104px + var(--safe-bottom)); }
   background: #fff;
 }
 
-.price-box { position: relative; }
-.price-box .input { padding-right: 34px; }
-.price-box .unit-suffix {
+.amount-box { position: relative; }
+.amount-box .input { padding-right: 34px; text-align: right; font-weight: 800; }
+.amount-box .unit-suffix {
   position: absolute;
   top: 50%;
   right: 10px;
@@ -708,7 +708,6 @@ body.has-actionbar .view { padding-bottom: calc(104px + var(--safe-bottom)); }
 
 .mini-btn:active { background: var(--surface-2); }
 .mini-btn.danger { color: var(--danger); border-color: #fecaca; background: var(--danger-50); }
-.mini-btn.star { color: var(--warning); border-color: #fde68a; background: var(--warning-50); }
 
 /* 底部操作条 */
 .actionbar {

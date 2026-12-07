@@ -149,6 +149,40 @@
     return round2((Number(qty) || 0) * (Number(price) || 0));
   }
 
+  /* 收款：新数据用 cash；旧数据用 payment==='现场收' 兼容 */
+  function isCash(record) {
+    if (!record) return false;
+    if (record.cash === true) return true;
+    if (record.cash === false) return false;
+    return record.payment === '现场收';
+  }
+
+  /* 回收偏好显示：只收蛋盘 = ● 盘；箱盘都收 = ▭ 箱+盘；都不收 = null */
+  function recycleDisplay(value) {
+    if (value === '只收蛋盘') {
+      return { symbol: '●', short: '盘', label: '只收蛋盘', compact: '● 盘', className: 'recycle-circle' };
+    }
+    if (value === '箱盘都收') {
+      return { symbol: '▭', short: '箱+盘', label: '箱盘都收', compact: '▭ 箱+盘', className: 'recycle-rect' };
+    }
+    return null;
+  }
+
+  /* 明细金额：优先手填 amount；旧明细没有 amount 时回退 qty × price */
+  function lineTotalValue(line) {
+    if (!line) return 0;
+    if (line.amount !== null && line.amount !== undefined && line.amount !== '') {
+      const v = Number(line.amount);
+      if (Number.isFinite(v)) return round2(Math.max(0, v));
+    }
+    const qty = Number(line.qty);
+    const price = Number(line.price);
+    if (Number.isFinite(qty) && Number.isFinite(price)) {
+      return round2(Math.max(0, qty) * price);
+    }
+    return 0;
+  }
+
   function productPrice(product, unit) {
     if (!product) return null;
     const raw = normalizeUnit(unit) === '盘' ? product.priceTray : product.priceBox;
@@ -352,6 +386,9 @@
     normalizeUnit: normalizeUnit,
     piecesForLine: piecesForLine,
     lineAmount: lineAmount,
+    isCash: isCash,
+    recycleDisplay: recycleDisplay,
+    lineTotalValue: lineTotalValue,
     productPrice: productPrice,
     productHasUnit: productHasUnit,
     unitPriceLabel: unitPriceLabel,
