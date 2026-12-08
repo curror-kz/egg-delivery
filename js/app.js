@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.6.3';
+  const APP_VERSION = '0.6.4';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -3835,6 +3835,7 @@
 
   async function renderDeliveryList(options) {
     const opts = options || {};
+    const keepScroll = Number.isFinite(opts.scrollY);
     const token = ++state.renderToken;
     const date = C.isDateString(state.selectedDate) ? state.selectedDate : C.todayLocal();
     state.selectedDate = date;
@@ -3894,8 +3895,10 @@
       title: '送货',
       subtitle: '',
       tab: 'delivery',
-      html: html
+      html: html,
+      scroll: !keepScroll
     });
+    if (keepScroll) window.scrollTo(0, opts.scrollY);
 
     bindDateBar('delivery-date', function (value) {
       state.selectedDate = value;
@@ -4053,6 +4056,7 @@
   }
 
   async function markOrderDelivered(orderId, tripNo, delivered) {
+    const scrollY = window.scrollY;
     try {
       const order = await DB.getOrder(orderId);
       if (!order) {
@@ -4066,7 +4070,7 @@
       order.updatedAt = C.nowISO();
       await DB.saveOrder(order);
       toast(next ? '已确认送达' : '已撤销送达', 1400);
-      await renderDeliveryList({ trip: tripNo });
+      await renderDeliveryList({ trip: tripNo, scrollY: scrollY });
     } catch (err) {
       toast('保存失败：' + errorText(err));
     }
@@ -4128,9 +4132,10 @@
           fresh.receivedAmount = nextReceived;
           fresh.paymentDone = freshHasTotal ? nextReceived >= freshTotal : nextReceived > 0;
           fresh.updatedAt = C.nowISO();
+          const scrollY = window.scrollY;
           await DB.saveOrder(fresh);
           closeModal();
-          await renderDeliveryList({ trip: tripNo });
+          await renderDeliveryList({ trip: tripNo, scrollY: scrollY });
           const left = freshHasTotal ? C.round2(freshTotal - nextReceived) : 0;
           toast(left > 0 ? '已收 ' + money(nextReceived) + '，还差 ' + money(left) : '已收 ' + money(nextReceived), 2400);
         } catch (err) {
