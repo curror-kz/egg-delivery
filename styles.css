@@ -237,6 +237,10 @@ body.has-actionbar .view { padding-bottom: calc(104px + var(--safe-bottom)); }
   gap: 8px;
 }
 
+.summary-grid.cols-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .summary-card {
   padding: 12px 8px;
   background: #fff;
@@ -1126,6 +1130,13 @@ button.stop-main {
   cursor: pointer;
 }
 .stop-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+
+.stop-row.is-done .stop-main,
+.stop-row.is-done .stop-main * {
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+  text-decoration-color: var(--muted);
+}
 .stop-meta { margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--text); }
 .stop-actions { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .recycle-mark {
