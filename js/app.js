@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.6.0';
+  const APP_VERSION = '0.6.1';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -432,6 +432,13 @@
     return chips.join('');
   }
 
+  function routeFlagsHtml(order) {
+    const chips = [];
+    if (C.isCash(order)) chips.push('<span class="chip chip-blue">收现金</span>');
+    if (order.needsPaperNote) chips.push('<span class="chip chip-orange">送货单</span>');
+    return chips.join('');
+  }
+
   /* ---------------- 今日 ---------------- */
 
   async function renderToday() {
@@ -461,14 +468,6 @@
       lastBackupAt = '';
     }
 
-    let lines = [];
-    if (orders.length) {
-      try {
-        lines = await DB.getOrderLinesForOrders(orders.map(function (o) { return o.id; }));
-      } catch (err) {
-        lines = [];
-      }
-    }
     if (token !== state.renderToken) return;
 
     const groups = C.tripNumbersOf(orders).map(function (tripNo) {
@@ -490,24 +489,6 @@
     const cashDone = C.round2(C.sumBy(cashOrders, function (o) { return C.receivedAmountOf(o); }));
     const undeliveredYesterday = yesterdayOrders.filter(function (o) { return !o.delivered; }).length;
 
-    const productMap = new Map();
-    (lines || []).forEach(function (line) {
-      const key = (line.productId || ('name:' + line.productName)) + '|' + C.normalizeUnit(line.unit);
-      if (!productMap.has(key)) {
-        productMap.set(key, {
-          name: line.productName || '已删除品种',
-          qty: 0,
-          unit: C.normalizeUnit(line.unit)
-        });
-      }
-      const item = productMap.get(key);
-      item.qty += Number(line.qty) || 0;
-    });
-    const productSummary = Array.from(productMap.values())
-      .sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'zh-CN'); })
-      .map(function (item) {
-        return '<span class="chip chip-outline">' + esc(item.name) + ' ' + C.formatQty(item.qty, item.unit) + '</span>';
-      }).join('');
 
     const dateChips = [-1, 0, 1].map(function (offset) {
       const d = C.addDays(today, offset);
@@ -586,11 +567,8 @@
       '</div>' +
       (cashOrders.length
         ? '<div class="pay-card">' +
-          '<div class="pay-row"><span class="label">￥ 现场收</span><span class="value">待收 ' + money(cashPending) + ' · 已收 ' + money(cashDone) + '</span></div>' +
+          '<div class="pay-row"><span class="label">现场收现金</span><span class="value">待收 ' + money(cashPending) + ' · 已收 ' + money(cashDone) + '</span></div>' +
           '</div>'
-        : '') +
-      (productSummary
-        ? '<div class="card mt-12"><div class="card-title">品类件数</div><div class="chips">' + productSummary + '</div></div>'
         : '') +
       '<div class="mt-16"><button type="button" class="btn btn-primary btn-block btn-lg" data-nav="' + escAttr(newOrderHash) + '">＋ 新建订单</button></div>' +
       '<div class="section">' + emptyHtml + '</div>';
@@ -1416,6 +1394,22 @@
     return options;
   }
 
+  /* 新建订单默认趟次：跳过已全部送完的趟；片区默认更高时以片区为准 */
+  function nextOpenTripNo(orders, fallback) {
+    const trips = C.tripNumbersOf(orders || []);
+    let next = 0;
+    for (const no of trips) {
+      const list = (orders || []).filter(function (o) { return C.tripNoOf(o) === no; });
+      if (!list.length) continue;
+      if (!list.every(function (o) { return o.delivered; })) {
+        next = no;
+        break;
+      }
+    }
+    if (!next) next = trips.length ? trips[trips.length - 1] + 1 : 0;
+    return Math.max(normalizeTripNo(fallback, 1), next || 1);
+  }
+
   function readDraft() {
     try {
       const raw = localStorage.getItem(DRAFT_KEY);
@@ -1766,10 +1760,13 @@
     editor.customerId = customer.id;
     editor.customer = customer;
     editor.areaId = customer.areaId;
-    editor.tripNo = areaDefaultTrip(areaById(customer.areaId));
+    const defaultTrip = areaDefaultTrip(areaById(customer.areaId));
+    editor.tripNo = defaultTrip;
     editor.deliveryDate = C.isDateString(editor.deliveryDate) ? editor.deliveryDate : C.todayLocal();
     try {
-      editor.tripMax = C.maxTripNo(await DB.getOrdersByDate(editor.deliveryDate));
+      const dayOrders = await DB.getOrdersByDate(editor.deliveryDate);
+      editor.tripMax = C.maxTripNo(dayOrders);
+      editor.tripNo = nextOpenTripNo(dayOrders, defaultTrip);
     } catch (err) {
       editor.tripMax = 0;
     }
@@ -1859,7 +1856,7 @@
     const customer = editor.customer;
     const cash = C.isCash(customer);
     const recycle = C.recycleDisplay(customer.recycle);
-    const wechatText = customer.wechatName ? ' · 微信：' + esc(customer.wechatName) : '';
+    const wechatInline = customer.wechatName ? '<span class="inline-wechat">微信：' + esc(customer.wechatName) + '</span>' : '';
     const paperChip = customer.needsPaperNote ? ' <span class="chip chip-orange">送货单</span>' : '';
     const selectedAreaId = editor.areaId || customer.areaId;
     const area = areaById(selectedAreaId) || fallbackArea();
@@ -1890,8 +1887,8 @@
     const html =
       draftBanner +
       '<div class="card card-area" style="' + areaStyle(area) + '">' +
-      '<div class="between"><div><div class="order-title">' + esc(customer.name) + (cash ? ' <span class="chip chip-outline">￥</span>' : '') + paperChip + '</div>' +
-      '<div class="order-sub">' + esc(area.name) + ' · ' + esc(customer.industry || '未填行业') + wechatText + '</div></div>' +
+      '<div class="between"><div><div class="order-title">' + esc(customer.name) + wechatInline + (cash ? ' <span class="chip chip-outline">￥</span>' : '') + paperChip + '</div>' +
+      '<div class="order-sub">' + esc(area.name) + ' · ' + esc(customer.industry || '未填行业') + '</div></div>' +
       '<button type="button" class="mini-btn" data-action="change-customer">换客户</button></div>' +
       '<div class="divider"></div>' +
       '<div class="small muted" style="line-height:1.7;">' +
@@ -1959,10 +1956,16 @@
     }
     const areaInput = document.getElementById('order-area');
     if (areaInput) {
-      areaInput.addEventListener('change', function () {
+      areaInput.addEventListener('change', async function () {
         if (!areaInput.value) return;
         editor.areaId = areaInput.value;
-        editor.tripNo = areaDefaultTrip(areaById(editor.areaId));
+        const defaultTrip = areaDefaultTrip(areaById(editor.areaId));
+        editor.tripNo = defaultTrip;
+        try {
+          const dayOrders = await DB.getOrdersByDate(editor.deliveryDate);
+          editor.tripMax = C.maxTripNo(dayOrders);
+          editor.tripNo = nextOpenTripNo(dayOrders, defaultTrip);
+        } catch (err) { /* 保留片区默认趟次 */ }
         saveDraftSoon();
         const scrollY = window.scrollY;
         renderOrderForm();
@@ -2471,8 +2474,8 @@
         '<div class="modal-head"><h2>保存成功</h2></div>' +
         '<div class="muted" style="font-size:15px;line-height:1.6;">' + esc(customer.name) + ' · ' + esc(tripLabel(savedTrip)) + ' · ' + numberText(totalPieces) + ' 件' + (cash && order.totalAmount !== null ? ' · ' + money(order.totalAmount) : '') + '</div>' +
         '<div class="divider"></div>' +
-        '<div class="row" style="gap:10px;"><button type="button" class="btn btn-secondary" style="flex:1;" id="success-today">回今日</button><button type="button" class="btn btn-secondary" style="flex:1;" id="success-again">再录一单</button></div>' +
-        '<button type="button" class="btn btn-primary btn-block mt-12" id="success-route">去装车</button>',
+        '<div class="row" style="gap:10px;"><button type="button" class="btn btn-secondary" style="flex:1;" id="success-today">回今日</button><button type="button" class="btn btn-secondary" style="flex:1;" id="success-route">去装车</button></div>' +
+        '<button type="button" class="btn btn-primary btn-block mt-12" id="success-again">再录一单</button>',
         { focus: false }
       );
       sheet.querySelector('#success-today').addEventListener('click', function () {
@@ -3163,6 +3166,7 @@
     const activeProductCount = activeProducts().length;
     const rows = [
       { iconName: 'users', title: '客户管理', sub: activeCustomerCount + ' 户在用', hash: '#/customers' },
+      { iconName: 'tag', title: '行业管理', sub: '新增 / 改名 / 删除客户行业', hash: '#/industries' },
       { iconName: 'tag', title: '品种', sub: activeProductCount + ' 个品种在用', hash: '#/products' },
       { iconName: 'map', title: '片区管理', sub: '片区颜色和默认趟次', hash: '#/areas' },
       { iconName: 'chart', title: '统计', sub: '今天 / 本周 / 本月 / 自定义', hash: '#/stats' },
@@ -3200,7 +3204,7 @@
     setScreen({
       title: '行业管理',
       tab: 'more',
-      back: '#/settings',
+      back: '#/more',
       html: '<div class="banner blue"><div class="banner-main"><strong>行业是客户档案里的下拉选项</strong>改名会同步更新已有客户；删除后老客户保留原行业，新客户选不到。</div></div>' +
         '<div class="list-card" style="padding:0 14px;">' + (rows || '<div class="empty" style="padding:24px 0;">还没有行业</div>') + '</div>' +
         '<button type="button" class="btn btn-primary btn-block mt-16" id="add-industry">＋ 新增行业</button>',
@@ -3329,7 +3333,6 @@
       '</div>' +
       '<div class="banner blue mt-16"><div class="banner-main"><strong>数据只在这台手机里</strong>记得每周导出备份；换手机前先备份。</div></div>' +
       '<div class="card mt-16"><label class="checkline"><input type="checkbox" id="board-trolley" ' + (boardTrolley ? 'checked' : '') + '> 发车提醒带板车</label></div>' +
-      '<button type="button" class="btn btn-secondary btn-block mt-12" data-nav="#/industries">行业管理</button>' +
       '<div class="section"><button type="button" class="btn btn-danger btn-block" id="clear-test-data">清空所有业务数据</button>' +
       '<div class="small muted mt-8">会删除客户、品种、订单；片区保留。清空前请先导出备份，清空后不能恢复。</div></div>';
 
@@ -3379,18 +3382,19 @@
       '4. 点“去装车”，选第几趟，按装车顺序装货；装好一单勾一单。<br>' +
       '5. 点“发车”（会提醒带板车），进入片区送货列表，勾选确认送达。<br>' +
       '6. 一趟送完回仓库，切到下一趟继续装、继续送。<br>' +
-      '7. 收工在“今日”看各品类件数/盘数和现金待收。' +
+      '7. 收工在“今日”看订单数、全天件数和现金待收。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">一天多趟怎么用</div><div class="small" style="line-height:1.8;">' +
       '录单时，“第几趟”默认跟片区；客户临时加单，可以改到别的趟。<br>' +
       '装车页、送货页顶部点“第 1 趟 / 第 2 趟…”切换，每趟单独装车、单独发车、单独看件数。<br>' +
-      '每趟先看本趟件数；今日页再看全天各品类件数/盘数。<br>' +
+      '每趟先看本趟件数；今日页再看全天订单和现金待收。<br>' +
       '默认按片区集中送；需要跨片区调整时，点“调整顺序”上移/下移，再点“恢复片区顺序”可还原。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">装车和送货怎么用</div><div class="small" style="line-height:1.8;">' +
       '装车页默认是倒序：本趟第 1 站最后装，最后一站最先装。<br>' +
+      '装车卡会标“收现金”和“送货单”，装车前就能看到要不要收款、要不要带单。<br>' +
       '临时加单会排在本趟最后；点“调整顺序”用上移/下移改，装车顺序会自动反过来。<br>' +
-      '送货页按片区集中；点客户名看电话、地图、明细；勾选框确认送达，确认后不能撤销。<br>' +
+      '送货页按片区集中；点客户名看电话、地图、明细；勾选框确认送达；勾错了可以再点一下撤销，会先弹提示。<br>' +
       '回收用 <strong>● 盘</strong> / <strong>▭ 箱+盘</strong> 图标提醒，只显示、不用勾。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">件数怎么算</div><div class="small" style="line-height:1.8;">' +
@@ -3522,7 +3526,7 @@
       '<span class="route-title">' + esc(order.customerName || '未命名客户') + '</span>' +
       '<span class="route-sub">' + esc(area.name) + ' · ' + esc(order.summary || '查看明细') + '</span>' +
       noteHtml +
-      '<span class="status-row">' + statusChips(order) + '</span>' +
+      '<span class="status-row">' + routeFlagsHtml(order) + statusChips(order) + '</span>' +
       '</button>' +
       '<div class="route-side">' +
       '<span class="route-pieces">' + numberText(order.totalPieces) + ' 件</span>' +
@@ -3807,17 +3811,16 @@
     let payText = '';
     if (cash) {
       if (C.orderHasAmount(order)) {
-        payText = due > 0 ? '￥待收 ' + money(due) : '￥已收 ' + money(received);
+        payText = due > 0 ? '待收 ' + money(due) : '已收 ' + money(received);
       } else {
-        payText = '￥未填总价';
+        payText = '未填总价';
       }
     }
     const tags = [];
-    if (cash) tags.push('<span class="chip chip-outline">￥</span>');
     if (order.needsPaperNote) tags.push('<span class="chip chip-orange">送货单</span>');
     if (ordinal) tags.push('<span class="chip chip-outline">第 ' + ordinal + ' 单</span>');
     return '<div class="stop-row' + (order.delivered ? ' is-done' : '') + '" data-stop-id="' + escAttr(order.id) + '" style="' + areaStyle(area) + '">' +
-      '<label class="stop-check"><input type="checkbox" data-stop-deliver="' + escAttr(order.id) + '" ' + (order.delivered ? 'checked disabled' : '') + ' aria-label="确认送达"></label>' +
+      '<label class="stop-check"><input type="checkbox" data-stop-deliver="' + escAttr(order.id) + '" ' + (order.delivered ? 'checked' : '') + ' aria-label="确认送达"></label>' +
       '<button type="button" class="stop-main" data-nav="#/delivery/' + escAttr(order.id) + '">' +
       '<span class="stop-title">' + esc(order.customerName || '未命名客户') + tags.join('') + '</span>' +
       '<span class="stop-sub">' + esc(area.name) + (order.wechatName ? ' · 微信：' + esc(order.wechatName) : '') + ' · ' + esc(order.summary || '') + '</span>' +
@@ -3885,7 +3888,7 @@
         '<div class="done-mark">' + icon('check') + '</div>' +
         '<div><h2>' + (allDayDone ? '今天全部送完' : tripLabel(tripNo) + '全部送完') + '</h2>' +
         '<p>' + (allDayDone ? dayTrips.length + ' 趟 · ' + allOrders.length + ' 单 · ' + numberText(dayPieces) + ' 件' : orders.length + ' 单 · ' + numberText(totalPieces) + ' 件') + '</p>' +
-        (cashOrders.length ? '<p class="small">￥ 待收 ' + money(cashDue) + ' · 已收 ' + money(cashReceived) + '</p>' : '') +
+        (cashOrders.length ? '<p class="small">待收 ' + money(cashDue) + ' · 已收 ' + money(cashReceived) + '</p>' : '') +
         '</div></div>';
     }
 
@@ -3902,7 +3905,7 @@
       '<div class="summary-card' + (pendingCount > 0 ? ' unloaded' : '') + '"><div class="summary-value">' + pendingCount + '</div><div class="summary-label">待送达</div></div>' +
       '</div>' +
       (cashOrders.length
-        ? '<div class="pay-card"><div class="pay-row"><span class="label">￥ 现场收</span><span class="value">待收 ' + money(cashDue) + ' · 已收 ' + money(cashReceived) + '</span></div></div>'
+        ? '<div class="pay-card"><div class="pay-row"><span class="label">现场收现金</span><span class="value">待收 ' + money(cashDue) + ' · 已收 ' + money(cashReceived) + '</span></div></div>'
         : '') +
       '<div class="small muted mt-8">本趟 ' + numberText(totalPieces) + ' 件</div>' +
       doneCard +
@@ -3930,23 +3933,31 @@
 
     $$('[data-stop-deliver]').forEach(function (input) {
       input.addEventListener('change', async function () {
-        if (input.disabled) {
-          input.checked = true;
-          return;
-        }
-        if (!input.checked) return;
         const orderId = input.getAttribute('data-stop-deliver');
         const order = orders.find(function (o) { return o.id === orderId; });
-        const ok = await confirmDialog(
-          '确认送达 ' + (order ? order.customerName : '') + '？',
-          '确认后不能撤销，请核对货和单据。',
-          { confirmText: '确认送达' }
-        );
-        if (!ok) {
-          input.checked = false;
-          return;
+        if (input.checked) {
+          const ok = await confirmDialog(
+            '确认送达 ' + (order ? order.customerName : '') + '？',
+            '请核对货和单据；确认后如果想改，可以再点一下撤销。',
+            { confirmText: '确认送达' }
+          );
+          if (!ok) {
+            input.checked = false;
+            return;
+          }
+          await markOrderDelivered(orderId, tripNo, true);
+        } else {
+          const ok = await confirmDialog(
+            '撤销送达 ' + (order ? order.customerName : '') + '？',
+            '撤销后这单会回到待送达，已装车状态保留。',
+            { confirmText: '撤销送达', danger: true }
+          );
+          if (!ok) {
+            input.checked = true;
+            return;
+          }
+          await markOrderDelivered(orderId, tripNo, false);
         }
-        await markOrderDelivered(orderId, tripNo);
       });
     });
 
@@ -4030,8 +4041,8 @@
       : '';
     const payText = cash
       ? (C.orderHasAmount(current)
-        ? (C.orderDue(current) > 0 ? '￥ 待收 ' + money(C.orderDue(current)) : '￥ 已收 ' + money(C.receivedAmountOf(current)))
-        : '￥ 未填总价')
+        ? (C.orderDue(current) > 0 ? '待收 ' + money(C.orderDue(current)) : '已收 ' + money(C.receivedAmountOf(current)))
+        : '未填总价')
       : '微信/转账';
     const paperChip = current.needsPaperNote ? '<span class="chip chip-orange">送货单</span>' : '';
 
@@ -4071,19 +4082,20 @@
     setActionbar('');
   }
 
-  async function markOrderDelivered(orderId, tripNo) {
+  async function markOrderDelivered(orderId, tripNo, delivered) {
     try {
       const order = await DB.getOrder(orderId);
       if (!order) {
         toast('订单不存在');
         return;
       }
-      if (order.delivered) return;
-      order.delivered = true;
-      order.loaded = true;
+      const next = !!delivered;
+      if (!!order.delivered === next) return;
+      order.delivered = next;
+      if (next) order.loaded = true;
       order.updatedAt = C.nowISO();
       await DB.saveOrder(order);
-      toast('已确认送达', 1400);
+      toast(next ? '已确认送达' : '已撤销送达', 1400);
       await renderDeliveryList({ trip: tripNo });
     } catch (err) {
       toast('保存失败：' + errorText(err));
