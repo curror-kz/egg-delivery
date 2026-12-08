@@ -4,8 +4,8 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.5.1';
-  const DRAFT_KEY = 'egg_draft_v2';
+  const APP_VERSION = '0.6.0';
+  const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
   const INDUSTRIES = ['餐饮', '超市', '菜市场', '干货店', '食堂', '个人', '其他'];
@@ -50,6 +50,7 @@
     areas: [],
     customers: [],
     products: [],
+    industries: [],
     selectedDate: C.todayLocal(),
     showArchivedCustomers: false,
     orderEditor: null,
@@ -359,6 +360,7 @@
       return renderAreaForm(parts[1]);
     }
     if (head === 'more') return renderMore();
+    if (head === 'industries') return renderIndustries();
     if (head === 'settings') return renderSettings();
     if (head === 'help') return renderHelp();
     if (head === 'stats') return renderStats(parsed.params);
@@ -377,11 +379,15 @@
     const results = await Promise.all([
       DB.getAreas(),
       DB.getCustomers(true),
-      DB.getProducts(true)
+      DB.getProducts(true),
+      DB.getSetting('industries', null)
     ]);
     state.areas = results[0];
     state.customers = results[1];
     state.products = results[2];
+    state.industries = Array.isArray(results[3]) && results[3].length
+      ? results[3].slice()
+      : INDUSTRIES.slice();
   }
 
   function activeCustomers() {
@@ -393,7 +399,7 @@
   }
 
   function customerSearchText(customer) {
-    return [customer.name, customer.phone, customer.address, areaName(customer.areaId), customer.industry]
+    return [customer.name, customer.phone, customer.wechatName, customer.address, areaName(customer.areaId), customer.industry]
       .join(' ').toLowerCase();
   }
 
@@ -422,13 +428,6 @@
       chips.push('<span class="chip chip-blue">已装车</span>');
     } else {
       chips.push('<span class="chip chip-gray">待装</span>');
-    }
-    if (order.delivered && C.isCash(order) && !order.paymentDone) {
-      chips.push('<span class="chip chip-orange">￥待收</span>');
-    }
-    const recycle = C.recycleDisplay(order.recycle);
-    if (order.delivered && recycle && !order.recycleDone) {
-      chips.push('<span class="chip chip-orange">待收 ' + esc(recycle.compact) + '</span>');
     }
     return chips.join('');
   }
@@ -462,6 +461,14 @@
       lastBackupAt = '';
     }
 
+    let lines = [];
+    if (orders.length) {
+      try {
+        lines = await DB.getOrderLinesForOrders(orders.map(function (o) { return o.id; }));
+      } catch (err) {
+        lines = [];
+      }
+    }
     if (token !== state.renderToken) return;
 
     const groups = C.tripNumbersOf(orders).map(function (tripNo) {
@@ -472,17 +479,35 @@
         tripNo: tripNo,
         orders: list,
         pieces: C.round2(C.sumBy(list, function (o) { return o.totalPieces; })),
-        amount: C.round2(C.sumBy(list, function (o) { return o.totalAmount; })),
+        amount: C.round2(C.sumBy(list, function (o) { return C.orderAmount(o); })),
         delivered: list.filter(function (o) { return o.delivered; }).length
       };
     });
 
     const totalPieces = C.round2(C.sumBy(orders, function (o) { return o.totalPieces; }));
-    const totalAmount = C.round2(C.sumBy(orders, function (o) { return o.totalAmount; }));
     const cashOrders = orders.filter(C.isCash);
-    const cashPending = C.round2(C.sumBy(cashOrders.filter(function (o) { return !o.paymentDone; }), function (o) { return o.totalAmount; }));
-    const cashDone = C.round2(C.sumBy(cashOrders.filter(function (o) { return o.paymentDone; }), function (o) { return o.totalAmount; }));
+    const cashPending = C.round2(C.sumBy(cashOrders, function (o) { return C.orderDue(o); }));
+    const cashDone = C.round2(C.sumBy(cashOrders, function (o) { return C.receivedAmountOf(o); }));
     const undeliveredYesterday = yesterdayOrders.filter(function (o) { return !o.delivered; }).length;
+
+    const productMap = new Map();
+    (lines || []).forEach(function (line) {
+      const key = (line.productId || ('name:' + line.productName)) + '|' + C.normalizeUnit(line.unit);
+      if (!productMap.has(key)) {
+        productMap.set(key, {
+          name: line.productName || '已删除品种',
+          qty: 0,
+          unit: C.normalizeUnit(line.unit)
+        });
+      }
+      const item = productMap.get(key);
+      item.qty += Number(line.qty) || 0;
+    });
+    const productSummary = Array.from(productMap.values())
+      .sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'zh-CN'); })
+      .map(function (item) {
+        return '<span class="chip chip-outline">' + esc(item.name) + ' ' + C.formatQty(item.qty, item.unit) + '</span>';
+      }).join('');
 
     const dateChips = [-1, 0, 1].map(function (offset) {
       const d = C.addDays(today, offset);
@@ -532,7 +557,7 @@
           '<div class="status-row">' + statusChips(order) + '</div>' +
           '</div>' +
           '<div class="order-side">' +
-          '<span class="order-amount">' + money(order.totalAmount) + '</span>' +
+          (C.orderHasAmount(order) ? '<span class="order-amount">' + money(order.totalAmount) + '</span>' : '') +
           '<span class="order-pieces">' + numberText(order.totalPieces) + ' 件</span>' +
           '</div>' +
           '</button>';
@@ -540,7 +565,7 @@
       return '<div class="area-group">' +
         '<div class="trip-head">' +
         '<span class="trip-head-name">' + tripLabel(group.tripNo) + '</span>' +
-        '<span class="trip-head-meta">' + group.orders.length + ' 单 · ' + numberText(group.pieces) + ' 件 · ' + money(group.amount) + '</span>' +
+        '<span class="trip-head-meta">' + group.orders.length + ' 单 · ' + numberText(group.pieces) + ' 件' + (group.amount ? ' · ' + money(group.amount) : '') + '</span>' +
         '<span class="trip-head-done">已送 ' + group.delivered + ' 单</span>' +
         '</div>' + cards + '</div>';
     }).join('');
@@ -551,31 +576,28 @@
 
     const html =
       '<div class="date-chips">' + dateChips + '</div>' +
-      '<div class="field" style="margin-bottom:12px;"><input type="date" class="input" id="today-date" value="' + escAttr(date) + '" aria-label="送货日期"></div>' +
-      (date !== today ? '<div class="mb-12"><button type="button" class="btn btn-sm btn-secondary" data-action="goto-today">回到今天</button></div>' : '') +
+      '<div class="date-bar" style="margin-bottom:12px;"><label class="small muted" for="today-date">日期</label><input class="input date-input" id="today-date" type="date" value="' + escAttr(date) + '" aria-label="送货日期"></div>' +
       banners +
       '<div class="divider" style="margin-top:4px;"></div>' +
-      '<div class="between mb-8"><div class="small muted">' + esc(C.formatDateFull(date)) + '</div><div class="small muted">共 ' + orders.length + ' 单 · ' + groups.length + ' 趟</div></div>' +
       '<div class="summary-grid">' +
       '<div class="summary-card"><div class="summary-value">' + orders.length + '</div><div class="summary-label">订单数</div></div>' +
       '<div class="summary-card"><div class="summary-value">' + numberText(totalPieces) + '</div><div class="summary-label">全天件数</div></div>' +
-      '<div class="summary-card"><div class="summary-value" style="font-size:18px;">' + money(totalAmount) + '</div><div class="summary-label">总金额</div></div>' +
+      '<div class="summary-card"><div class="summary-value">' + groups.length + '</div><div class="summary-label">趟数</div></div>' +
       '</div>' +
       (cashOrders.length
         ? '<div class="pay-card">' +
           '<div class="pay-row"><span class="label">￥ 现场收</span><span class="value">待收 ' + money(cashPending) + ' · 已收 ' + money(cashDone) + '</span></div>' +
           '</div>'
         : '') +
+      (productSummary
+        ? '<div class="card mt-12"><div class="card-title">品类件数</div><div class="chips">' + productSummary + '</div></div>'
+        : '') +
       '<div class="mt-16"><button type="button" class="btn btn-primary btn-block btn-lg" data-nav="' + escAttr(newOrderHash) + '">＋ 新建订单</button></div>' +
-      '<div class="section">' + emptyHtml + '</div>' +
-      (orders.length
-        ? '<div class="day-total"><div class="between"><span class="day-total-label">全天合计</span><strong class="day-total-value">' + numberText(totalPieces) + ' 件</strong></div>' +
-          '<div class="small muted mt-4">' + groups.length + ' 趟 · ' + orders.length + ' 单 · ' + money(totalAmount) + '</div></div>'
-        : '');
+      '<div class="section">' + emptyHtml + '</div>';
 
     setScreen({
       title: '今日',
-      subtitle: C.formatDateCN(date),
+      subtitle: '',
       tab: 'today',
       html: html,
       actions: ''
@@ -656,7 +678,7 @@
           '<span class="avatar" style="' + areaStyle(group.area) + '">' + esc(initialOf(customer.name)) + '</span>' +
           '<span class="picker-main">' +
           '<span class="picker-title">' + esc(customer.name) + (customer.archived ? ' <span class="chip chip-gray">已停用</span>' : '') + '</span>' +
-          '<span class="picker-sub">' + esc([customer.industry, customer.phone, C.isCash(customer) ? '￥' : ''].filter(Boolean).join(' · ')) + '</span>' +
+          '<span class="picker-sub">' + esc([customer.industry, customer.phone, customer.wechatName ? '微信：' + customer.wechatName : '', C.isCash(customer) ? '￥' : ''].filter(Boolean).join(' · ')) + '</span>' +
           '</span>' +
           '<span class="chev">' + icon('chev') + '</span>' +
           '</button>';
@@ -727,13 +749,19 @@
     const selectedIndustry = customer ? (customer.industry || '餐饮') : '餐饮';
     const selectedRecycle = customer ? recycleLabel(customer.recycle) : '都不收';
     const isCash = customer ? C.isCash(customer) : false;
+    const selectedWechat = customer ? (customer.wechatName || '') : '';
+    const needsPaperNote = customer ? !!customer.needsPaperNote : false;
     const usualItems = customer && Array.isArray(customer.usualItems) ? C.clone(customer.usualItems) : [];
 
     const areaOptions = areas.map(function (area) {
       return '<option value="' + escAttr(area.id) + '" ' + (area.id === selectedAreaId ? 'selected' : '') + '>' + esc(area.name) + '</option>';
     }).join('');
-    const industryOptions = INDUSTRIES.map(function (item) {
-      return '<option value="' + escAttr(item) + '" ' + (item === selectedIndustry ? 'selected' : '') + '>' + esc(item) + '</option>';
+    const industryList = (state.industries && state.industries.length ? state.industries : INDUSTRIES).slice();
+    const legacyIndustry = selectedIndustry && industryList.indexOf(selectedIndustry) < 0;
+    if (legacyIndustry) industryList.unshift(selectedIndustry);
+    const industryOptions = industryList.map(function (item) {
+      const label = (legacyIndustry && item === selectedIndustry) ? '旧：' + item : item;
+      return '<option value="' + escAttr(item) + '" ' + (item === selectedIndustry ? 'selected' : '') + '>' + esc(label) + '</option>';
     }).join('');
     const recycleOptions = RECYCLE_OPTIONS.map(function (item) {
       const display = C.recycleDisplay(item);
@@ -748,13 +776,18 @@
       '<div class="field"><label for="customer-phone">电话</label><input class="input" id="customer-phone" type="tel" inputmode="tel" value="' + escAttr(customer ? customer.phone : '') + '" placeholder="选填"></div>' +
       '<div class="field"><label for="customer-industry">客户行业</label><select class="select" id="customer-industry">' + industryOptions + '</select></div>' +
       '</div>' +
+      '<div class="field"><label for="customer-wechat">微信名称（选填）</label><input class="input" id="customer-wechat" type="text" value="' + escAttr(selectedWechat) + '" placeholder="微信名，录单时用小字显示"></div>' +
       '<div class="field"><label for="customer-address">地址</label><input class="input" id="customer-address" type="text" value="' + escAttr(customer ? customer.address : '') + '" placeholder="选填，用于打开地图"></div>' +
       '<div class="field"><label for="customer-area">片区 *</label><select class="select" id="customer-area">' + areaOptions + '</select></div>' +
       '<div class="field"><label for="customer-drop">固定放货点</label><input class="input" id="customer-drop" type="text" value="' + escAttr(customer ? customer.dropPoint : '') + '" placeholder="例如：后门第三个冰柜旁边"></div>' +
       '<div class="form-grid">' +
       '<div class="field"><label for="customer-recycle">回收偏好</label><select class="select" id="customer-recycle">' + recycleOptions + '</select></div>' +
+      '<div>' +
       '<label class="checkline mb-8"><input type="checkbox" id="customer-cash" ' + (isCash ? 'checked' : '') + '> <strong>￥</strong> 现场收现金</label>' +
-      '<div class="small muted mb-16">不勾 = 微信转账，送货时不显示收款。</div>' +
+      '<div class="small muted mb-8">不勾 = 微信转账，送货时不显示收款。</div>' +
+      '<label class="checkline"><input type="checkbox" id="customer-paper-note" ' + (needsPaperNote ? 'checked' : '') + '> 需要纸质送货单</label>' +
+      '</div>' +
+      '</div>' +
       '<div class="field"><label for="customer-recycle-note">回收抵扣备注</label><input class="input" id="customer-recycle-note" type="text" value="' + escAttr(customer ? customer.recycleNote : '') + '" placeholder="例如：蛋盘可抵 20 元（只显示，不自动算）"></div>' +
       '<div class="section">' +
       '<div class="section-head"><h2>常订品种</h2><span class="spacer"></span><button type="button" class="mini-btn" id="add-usual">＋ 添加</button></div>' +
@@ -787,12 +820,11 @@
     }
 
     function usualRowHtml(item) {
-      const row = item || { productId: '', qty: 1, unit: '件' };
+      const row = item || { productId: '', qty: 1 };
       return '<div class="card card-tight mb-8" data-usual-row>' +
-        '<div class="form-grid" style="grid-template-columns:1.4fr .6fr .6fr;">' +
+        '<div class="form-grid" style="grid-template-columns:1.6fr .6fr;">' +
         '<div class="field"><label>品种</label><select class="select" data-usual-product>' + productOptions(row.productId) + '</select></div>' +
         '<div class="field"><label>数量</label><input class="input" data-usual-qty type="text" inputmode="numeric" value="' + escAttr(row.qty) + '"></div>' +
-        '<div class="field"><label>单位</label><select class="select" data-usual-unit><option value="件" ' + (row.unit === '件' ? 'selected' : '') + '>件</option><option value="盘" ' + (row.unit === '盘' ? 'selected' : '') + '>盘</option></select></div>' +
         '</div>' +
         '<div class="row" style="justify-content:flex-end;"><button type="button" class="mini-btn danger" data-remove-usual>删除</button></div>' +
         '</div>';
@@ -847,27 +879,61 @@
         toast('请选择片区');
         return;
       }
+      const phone = document.getElementById('customer-phone').value.trim();
+      const phoneDigits = phone.replace(/\D/g, '');
+      const nameKey = name.toLowerCase();
+      const duplicates = state.customers.filter(function (item) {
+        if (customer && item.id === customer.id) return false;
+        const sameName = String(item.name || '').trim().toLowerCase() === nameKey;
+        const itemPhone = String(item.phone || '').replace(/\D/g, '');
+        const samePhone = phoneDigits && itemPhone && itemPhone === phoneDigits;
+        return sameName || samePhone;
+      });
+      if (duplicates.length) {
+        const list = duplicates.slice(0, 3).map(function (item) {
+          return '· ' + esc(item.name) + (item.archived ? '（已停用）' : '') +
+            ' · ' + esc(areaName(item.areaId)) + (item.phone ? ' · ' + esc(item.phone) : '');
+        }).join('<br>');
+        const actions = [
+          { label: '取消', value: 'cancel' },
+          { label: '继续保存', value: 'save', primary: true }
+        ];
+        if (duplicates.length === 1) {
+          actions.splice(1, 0, { label: '打开已有客户', value: 'open' });
+        }
+        const choice = await dialog({
+          title: '可能有重复客户',
+          messageHtml: '已有相似客户：<br>' + list + '<br><br>确认不是同一个人，可以继续保存。',
+          actions: actions
+        });
+        if (choice === 'open') {
+          navigate('#/customers/' + duplicates[0].id);
+          return;
+        }
+        if (choice !== 'save') return;
+      }
       const usual = [];
       const seen = new Set();
       $$('[data-usual-row]', usualContainer).forEach(function (row) {
         const productId = $('[data-usual-product]', row).value;
         const qty = C.parseIntSafe($('[data-usual-qty]', row).value, 0);
-        const unit = $('[data-usual-unit]', row).value;
-        if (!productId || qty <= 0) return;
-        const key = productId + '|' + unit;
-        if (seen.has(key)) {
-          const existing = usual.find(function (item) { return item.productId === productId && item.unit === unit; });
+        const product = productById(productId);
+        if (!productId || !product || qty <= 0) return;
+        const unit = C.normalizeUnit(product.defaultUnit);
+        if (seen.has(productId)) {
+          const existing = usual.find(function (item) { return item.productId === productId; });
           if (existing) existing.qty += qty;
           return;
         }
-        seen.add(key);
+        seen.add(productId);
         usual.push({ productId: productId, qty: qty, unit: unit });
       });
 
       const now = C.nowISO();
       const fields = {
         name: name,
-        phone: document.getElementById('customer-phone').value.trim(),
+        phone: phone,
+        wechatName: document.getElementById('customer-wechat').value.trim(),
         address: document.getElementById('customer-address').value.trim(),
         areaId: areaId,
         industry: document.getElementById('customer-industry').value,
@@ -875,6 +941,7 @@
         recycle: document.getElementById('customer-recycle').value,
         recycleNote: document.getElementById('customer-recycle-note').value.trim(),
         cash: document.getElementById('customer-cash').checked,
+        needsPaperNote: document.getElementById('customer-paper-note').checked,
         usualItems: usual,
         note: document.getElementById('customer-note').value.trim(),
         archived: customer ? !!customer.archived : false,
@@ -932,10 +999,12 @@
     });
     const totalOrders = orders.length;
     const totalPieces = C.round2(C.sumBy(orders, function (o) { return o.totalPieces; }));
-    const totalAmount = C.round2(C.sumBy(orders, function (o) { return o.totalAmount; }));
+    const totalAmount = C.round2(C.sumBy(orders, function (o) { return C.orderAmount(o); }));
     const area = areaById(customer.areaId) || fallbackArea();
     const cash = C.isCash(customer);
     const recycle = C.recycleDisplay(customer.recycle);
+    const wechatText = customer.wechatName ? '微信：' + esc(customer.wechatName) : '';
+    const paperChip = customer.needsPaperNote ? ' <span class="chip chip-orange">送货单</span>' : '';
 
     const usualHtml = (customer.usualItems || []).map(function (item) {
       const product = productById(item.productId);
@@ -946,7 +1015,7 @@
       return '<button type="button" class="list-row" data-nav="#/order/' + escAttr(order.id) + '">' +
         '<span class="main"><span class="title">' + esc(C.formatDateCN(order.deliveryDate)) + ' · ' + numberText(order.totalPieces) + ' 件</span>' +
         '<span class="sub">' + esc(order.summary || '') + '</span></span>' +
-        '<span class="row"><strong>' + money(order.totalAmount) + '</strong><span class="chev">' + icon('chev') + '</span></span>' +
+        '<span class="row">' + (C.orderHasAmount(order) ? '<strong>' + money(order.totalAmount) + '</strong>' : '') + '<span class="chev">' + icon('chev') + '</span></span>' +
         '</button>';
     }).join('');
 
@@ -959,12 +1028,14 @@
 
     const html =
       '<div class="card card-area" style="' + areaStyle(area) + '">' +
-      '<div class="between"><div><div class="order-title">' + esc(customer.name) + (cash ? ' <span class="chip chip-outline">￥</span>' : '') + (customer.archived ? ' <span class="chip chip-gray">已停用</span>' : '') + '</div>' +
-      '<div class="order-sub">' + esc(area.name) + ' · ' + esc(customer.industry || '未填行业') + '</div></div>' +
+      '<div class="between"><div><div class="order-title">' + esc(customer.name) + (cash ? ' <span class="chip chip-outline">￥</span>' : '') + paperChip + (customer.archived ? ' <span class="chip chip-gray">已停用</span>' : '') + '</div>' +
+      '<div class="order-sub">' + esc(area.name) + ' · ' + esc(customer.industry || '未填行业') + (wechatText ? ' · ' + wechatText : '') + '</div></div>' +
       '<span class="avatar" style="' + areaStyle(area) + '">' + esc(initialOf(customer.name)) + '</span></div>' +
       ((phoneRow || mapRow) ? '<div class="row mt-12" style="flex-wrap:wrap;">' + phoneRow + mapRow + '</div>' : '') +
       '<div class="divider"></div>' +
       '<div class="small muted" style="line-height:1.8;">' +
+      (customer.wechatName ? '微信：' + esc(customer.wechatName) + '<br>' : '') +
+      (customer.needsPaperNote ? '需要纸质送货单<br>' : '') +
       '放货点：' + esc(customer.dropPoint || '未填') + '<br>' +
       '回收：' + esc(recycle ? recycle.compact : '不收') + (customer.recycleNote ? '（' + esc(customer.recycleNote) + '）' : '') + '<br>' +
       (customer.note ? '备注：' + esc(customer.note) : '') +
@@ -977,7 +1048,8 @@
       '<div class="section"><div class="section-head"><h2>常订品种</h2></div><div class="chips">' + (usualHtml || '<span class="small muted">未设置</span>') + '</div></div>' +
       '<div class="section"><div class="section-head"><h2>最近订单</h2></div><div class="list-card" style="padding:0 14px;">' + (recentOrders || '<div class="empty" style="padding:24px 0;"><p>还没有订单</p></div>') + '</div></div>' +
       '<div class="section"><button type="button" class="btn btn-secondary btn-block" data-nav="#/customers/' + escAttr(customer.id) + '/edit">编辑客户</button>' +
-      '<button type="button" class="btn ' + (customer.archived ? 'btn-secondary' : 'btn-danger') + ' btn-block mt-8" id="toggle-archive">' + (customer.archived ? '恢复启用' : '停用客户') + '</button></div>';
+      '<button type="button" class="btn ' + (customer.archived ? 'btn-secondary' : 'btn-danger') + ' btn-block mt-8" id="toggle-archive">' + (customer.archived ? '恢复启用' : '停用客户') + '</button>' +
+      '<button type="button" class="btn btn-danger btn-block mt-8" id="delete-customer">删除客户</button></div>';
 
     setScreen({
       title: '客户详情',
@@ -1007,6 +1079,48 @@
       }
     });
 
+    document.getElementById('delete-customer').addEventListener('click', async function () {
+      let customerOrders = [];
+      try {
+        customerOrders = await DB.getOrdersByCustomer(customer.id);
+      } catch (err) {
+        toast('读取订单失败：' + errorText(err));
+        return;
+      }
+      if (customerOrders.length) {
+        const choice = await dialog({
+          title: '不能直接删除',
+          message: '这个客户有 ' + customerOrders.length + ' 张历史订单。删除后订单会找不到客户，建议停用；停用后历史订单保留。',
+          actions: [
+            { label: '取消', value: 'cancel' },
+            { label: '停用客户', value: 'archive', primary: true }
+          ]
+        });
+        if (choice !== 'archive') return;
+        customer.archived = true;
+        customer.updatedAt = C.nowISO();
+        try {
+          await DB.saveCustomer(customer);
+          await refreshBaseData();
+          renderCustomerDetail(customer.id);
+          toast('客户已停用');
+        } catch (err) {
+          toast('操作失败：' + errorText(err));
+        }
+        return;
+      }
+      const ok = await confirmDialog('删除这个客户？', '删除后不能恢复；客户没有历史订单。', { confirmText: '删除', danger: true });
+      if (!ok) return;
+      try {
+        await DB.deleteCustomer(customer.id);
+        await refreshBaseData();
+        toast('客户已删除');
+        navigate('#/customers');
+      } catch (err) {
+        toast('删除失败：' + errorText(err));
+      }
+    });
+
   }
 
   /* ---------------- 品种 ---------------- */
@@ -1020,7 +1134,7 @@
     });
 
     const rows = all.map(function (product) {
-      const subline = ['默认按' + (product.defaultUnit || '件') + '卖', product.note || ''].filter(Boolean).join(' · ');
+      const subline = ['单位：' + (product.defaultUnit || '件'), product.note || ''].filter(Boolean).join(' · ');
       return '<button type="button" class="list-row" data-nav="#/products/' + escAttr(product.id) + '">' +
         '<span class="avatar" style="--area:#1e3a8a;--area-bg:#eff6ff;">' + icon('tag') + '</span>' +
         '<span class="main"><span class="title">' + esc(product.name) + (product.archived ? ' <span class="chip chip-gray">已停用</span>' : '') + '</span>' +
@@ -1057,10 +1171,10 @@
     const html =
       '<form id="product-form" novalidate>' +
       '<div class="field"><label for="product-name">品种名称 *</label><input class="input" id="product-name" type="text" value="' + escAttr(product ? product.name : '') + '" placeholder="例如：白蛋、绿蛋" autocomplete="off"></div>' +
-      '<div class="field"><label>默认单位</label><div class="segmented" id="product-default-unit">' +
+      '<div class="field"><label>单位（固定）</label><div class="segmented" id="product-default-unit">' +
       '<button type="button" data-unit="件" class="' + (defaultUnit === '件' ? 'active' : '') + '">件（整箱）</button>' +
       '<button type="button" data-unit="盘" class="' + (defaultUnit === '盘' ? 'active' : '') + '">盘（散装）</button>' +
-      '</div><div class="help">录单时优先带出这个单位，也可以临时切换。</div></div>' +
+      '</div><div class="help">一个品种只用一个单位，录单不能切换；同一品种要按件和盘卖，请建两个品种（如“白蛋-件”“白蛋-盘”）。</div></div>' +
       '<div class="field"><label for="product-note">备注</label><input class="input" id="product-note" type="text" value="' + escAttr(product ? product.note : '') + '" placeholder="规格等，选填"></div>' +
       '<label class="checkline mb-16"><input type="checkbox" id="product-archived" ' + (product && product.archived ? 'checked' : '') + '> 停用这个品种（历史订单保留，录单不再显示）</label>' +
       '<button type="button" class="btn btn-primary btn-block" id="product-save-bottom">' + (isEdit ? '保存修改' : '保存品种') + '</button>' +
@@ -1276,13 +1390,15 @@
       tripMax: 0,
       deliveryDate: C.todayLocal(),
       note: '',
+      orderTotal: '',
       lines: [],
       original: null,
       originalLines: [],
       lastOrderLines: null,
       loadedDraft: false,
       dirty: false,
-      saving: false
+      saving: false,
+      saved: false
     };
   }
 
@@ -1305,7 +1421,7 @@
       const raw = localStorage.getItem(DRAFT_KEY);
       if (!raw) return null;
       const draft = JSON.parse(raw);
-      if (!draft || draft.version !== 2 || !draft.customerId || !Array.isArray(draft.lines)) return null;
+      if (!draft || draft.version !== 3 || !draft.customerId || !Array.isArray(draft.lines)) return null;
       return draft;
     } catch (err) {
       return null;
@@ -1314,24 +1430,24 @@
 
   function saveDraftNow() {
     const editor = state.orderEditor;
-    if (!editor || editor.mode !== 'new' || !editor.customerId || editor.saving) return;
+    if (!editor || editor.mode !== 'new' || !editor.customerId || editor.saving || editor.saved) return;
     if (!editor.lines.length && !editor.note.trim()) return;
     try {
       localStorage.setItem(DRAFT_KEY, JSON.stringify({
-        version: 2,
+        version: 3,
         customerId: editor.customerId,
         areaId: editor.areaId || null,
         tripNo: editor.tripNo || 1,
         deliveryDate: editor.deliveryDate,
         note: editor.note,
+        orderTotal: editor.orderTotal,
         lines: editor.lines.map(function (line) {
           return {
             id: line.id,
             productId: line.productId,
             productName: line.productName,
             qty: line.qty,
-            unit: line.unit,
-            amount: line.amount
+            unit: line.unit
           };
         }),
         savedAt: C.nowISO()
@@ -1353,6 +1469,7 @@
     try {
       localStorage.removeItem(DRAFT_KEY);
       localStorage.removeItem('egg_draft_v1');
+      localStorage.removeItem('egg_draft_v2');
     } catch (err) { /* ignore */ }
     if (state.orderEditor) state.orderEditor.loadedDraft = false;
   }
@@ -1378,25 +1495,15 @@
     return '计 ' + numberText(line.pieces) + ' 件';
   }
 
-  function mergeAmounts(a, b) {
-    const aEmpty = a === null || a === undefined || a === '';
-    const bEmpty = b === null || b === undefined || b === '';
-    if (aEmpty && bEmpty) return null;
-    const av = aEmpty ? 0 : Number(a);
-    const bv = bEmpty ? 0 : Number(b);
-    return C.round2((Number.isFinite(av) ? av : 0) + (Number.isFinite(bv) ? bv : 0));
-  }
-
-  function makeLine(product, unit, qty) {
-    const normalizedUnit = C.normalizeUnit(unit);
+  function makeLine(product, qty) {
+    const unit = C.normalizeUnit(product.defaultUnit);
     return {
       id: C.uid(),
       productId: product.id,
       productName: product.name,
       qty: Number(qty) || 1,
-      unit: normalizedUnit,
-      amount: null,
-      pieces: C.piecesForLine(qty, normalizedUnit),
+      unit: unit,
+      pieces: C.piecesForLine(qty, unit),
       createdAt: C.nowISO()
     };
   }
@@ -1406,28 +1513,21 @@
     (lines || []).forEach(function (line) {
       const product = productById(line.productId);
       if (!product) return;
-      const unit = C.normalizeUnit(line.unit);
+      const unit = C.normalizeUnit(line.unit || product.defaultUnit);
       const qty = Math.max(1, Number(line.qty) || 1);
-      let amount = line.amount;
-      if (amount === undefined || amount === null || amount === '') {
-        const legacyPrice = Number(line.price);
-        amount = Number.isFinite(legacyPrice) && legacyPrice >= 0
-          ? C.round2(qty * legacyPrice)
-          : null;
-      } else {
-        const value = Number(amount);
-        amount = Number.isFinite(value) && value >= 0 ? C.round2(value) : null;
-      }
-      result.push({
+      const resultLine = {
         id: line.id || C.uid(),
         productId: product.id,
         productName: line.productName || product.name,
         qty: qty,
         unit: unit,
-        amount: amount,
         pieces: C.piecesForLine(qty, unit),
         createdAt: line.createdAt || C.nowISO()
-      });
+      };
+      /* 旧数据字段保留，不在界面显示 */
+      if (line.amount !== undefined) resultLine.amount = line.amount;
+      if (line.price !== undefined) resultLine.price = line.price;
+      result.push(resultLine);
     });
     return result;
   }
@@ -1472,6 +1572,7 @@
         tripMax: C.maxTripNo(dayOrders),
         deliveryDate: order.deliveryDate || C.todayLocal(),
         note: order.note || '',
+        orderTotal: C.isCash(order) ? (order.totalAmount === null || order.totalAmount === undefined ? '' : order.totalAmount) : '',
         lines: normalizedLines,
         original: order,
         originalLines: C.clone(normalizedLines),
@@ -1502,6 +1603,7 @@
           editor.deliveryDate = C.isDateString(draft.deliveryDate) ? draft.deliveryDate : C.todayLocal();
           editor.tripNo = normalizeTripNo(draft.tripNo, areaDefaultTrip(areaById(editor.areaId)));
           editor.note = draft.note || '';
+          editor.orderTotal = draft.orderTotal === null || draft.orderTotal === undefined ? '' : draft.orderTotal;
           editor.lines = normalizeEditorLines(draft.lines);
           editor.loadedDraft = true;
           try {
@@ -1553,7 +1655,7 @@
       return '<button type="button" class="picker-row" data-pick-customer="' + escAttr(customer.id) + '" data-customer-row data-search="' + escAttr(customerSearchText(customer)) + '">' +
         '<span class="avatar" style="' + areaStyle(area) + '">' + esc(initialOf(customer.name)) + '</span>' +
         '<span class="picker-main"><span class="picker-title">' + esc(customer.name) + '</span>' +
-        '<span class="picker-sub">' + esc([area.name, customer.industry, customer.phone, C.isCash(customer) ? '￥' : ''].filter(Boolean).join(' · ')) + '</span></span>' +
+        '<span class="picker-sub">' + esc([area.name, customer.industry, customer.phone, customer.wechatName ? '微信：' + customer.wechatName : '', C.isCash(customer) ? '￥' : ''].filter(Boolean).join(' · ')) + '</span></span>' +
         '<span class="chev">' + icon('chev') + '</span></button>';
     }
 
@@ -1690,43 +1792,27 @@
         index: index,
         product: product,
         qty: Number(item.qty) || 1,
-        unit: C.normalizeUnit(item.unit)
+        unit: C.normalizeUnit(product.defaultUnit)
       };
     }).filter(Boolean);
   }
 
-  function lineAmountText(line) {
-    return line.amount === null || line.amount === undefined || line.amount === ''
-      ? '未填'
-      : money(line.amount);
-  }
-
   function lineCardHtml(line) {
-    const availableUnits = ['件', '盘'];
-    const unitControl = '<div class="unit-switch">' + availableUnits.map(function (unit) {
-      return '<button type="button" class="mini-btn ' + (unit === line.unit ? 'active' : '') + '" data-line-unit="' + escAttr(line.id) + '" data-unit="' + escAttr(unit) + '">' + unit + '</button>';
-    }).join('') + '</div>';
-    const amountValue = line.amount === null || line.amount === undefined ? '' : line.amount;
     return '<div class="line-card" data-line-id="' + escAttr(line.id) + '">' +
       '<div class="line-top">' +
       '<div class="line-name">' + esc(line.productName) + '</div>' +
-      unitControl +
+      '<span class="unit-badge">' + esc(line.unit) + '</span>' +
       '<button type="button" class="mini-btn danger" data-line-remove="' + escAttr(line.id) + '">删</button>' +
       '</div>' +
-      '<div class="line-controls">' +
+      '<div class="line-controls line-controls-single">' +
       '<div class="stepper">' +
       '<button type="button" data-line-minus="' + escAttr(line.id) + '" aria-label="减少">−</button>' +
       '<input type="text" inputmode="numeric" value="' + escAttr(line.qty) + '" data-line-qty="' + escAttr(line.id) + '" aria-label="数量">' +
       '<button type="button" data-line-plus="' + escAttr(line.id) + '" aria-label="增加">＋</button>' +
       '</div>' +
-      '<div class="amount-box">' +
-      '<input class="input" type="text" inputmode="decimal" value="' + escAttr(amountValue) + '" data-line-amount="' + escAttr(line.id) + '" placeholder="本行总价" aria-label="本行总价">' +
-      '<span class="unit-suffix">元</span>' +
-      '</div>' +
       '</div>' +
       '<div class="line-foot">' +
       '<span class="pieces" data-line-pieces>' + linePiecesText(line) + '</span>' +
-      '<span class="amount" data-line-amount-text>' + lineAmountText(line) + '</span>' +
       '</div>' +
       '</div>';
   }
@@ -1745,20 +1831,6 @@
     if (!card) return;
     const pieces = $('[data-line-pieces]', card);
     if (pieces) pieces.textContent = linePiecesText(line);
-    const amountText = $('[data-line-amount-text]', card);
-    if (amountText) amountText.textContent = lineAmountText(line);
-  }
-
-  function updateAmountWarnings() {
-    const editor = state.orderEditor;
-    const container = document.getElementById('amount-warning');
-    if (!container || !editor) return;
-    const missing = editor.lines.filter(function (line) {
-      return line.amount === null || line.amount === undefined || line.amount === '';
-    }).length;
-    container.innerHTML = missing
-      ? '<div class="banner"><div class="banner-main"><strong>有 ' + missing + ' 行还没填总价</strong>保存时会按 0 元算，记得核对。</div></div>'
-      : '';
   }
 
   function recalcOrder() {
@@ -1768,11 +1840,13 @@
       line.pieces = C.piecesForLine(line.qty, line.unit);
     });
     const totalPieces = C.round2(C.sumBy(editor.lines, function (line) { return line.pieces; }));
-    const totalAmount = C.round2(C.sumBy(editor.lines, function (line) { return C.lineTotalValue(line); }));
+    const cash = editor.customer && C.isCash(editor.customer);
+    const totalAmount = cash && C.isNonNegativeNumber(editor.orderTotal)
+      ? C.round2(Number(editor.orderTotal))
+      : 0;
     $$('[data-total-amount]').forEach(function (el) { el.textContent = money(totalAmount); });
     $$('[data-total-pieces]').forEach(function (el) { el.textContent = numberText(totalPieces); });
     $$('[data-line-count]').forEach(function (el) { el.textContent = String(editor.lines.length); });
-    updateAmountWarnings();
     saveDraftSoon();
   }
 
@@ -1785,6 +1859,8 @@
     const customer = editor.customer;
     const cash = C.isCash(customer);
     const recycle = C.recycleDisplay(customer.recycle);
+    const wechatText = customer.wechatName ? ' · 微信：' + esc(customer.wechatName) : '';
+    const paperChip = customer.needsPaperNote ? ' <span class="chip chip-orange">送货单</span>' : '';
     const selectedAreaId = editor.areaId || customer.areaId;
     const area = areaById(selectedAreaId) || fallbackArea();
     const areaOptions = C.sortAreas(state.areas).map(function (item) {
@@ -1808,14 +1884,14 @@
       : '';
 
     const copyLastButton = editor.lastOrderLines && editor.lastOrderLines.length
-      ? '<button type="button" class="btn btn-secondary btn-block mb-12" data-action="copy-last">复制上次订单（数量、单位）</button>'
+      ? '<button type="button" class="btn btn-secondary btn-block mb-12" data-action="copy-last">复制上次订单（数量）</button>'
       : '';
 
     const html =
       draftBanner +
       '<div class="card card-area" style="' + areaStyle(area) + '">' +
-      '<div class="between"><div><div class="order-title">' + esc(customer.name) + (cash ? ' <span class="chip chip-outline">￥</span>' : '') + '</div>' +
-      '<div class="order-sub">' + esc(area.name) + ' · ' + esc(customer.industry || '未填行业') + '</div></div>' +
+      '<div class="between"><div><div class="order-title">' + esc(customer.name) + (cash ? ' <span class="chip chip-outline">￥</span>' : '') + paperChip + '</div>' +
+      '<div class="order-sub">' + esc(area.name) + ' · ' + esc(customer.industry || '未填行业') + wechatText + '</div></div>' +
       '<button type="button" class="mini-btn" data-action="change-customer">换客户</button></div>' +
       '<div class="divider"></div>' +
       '<div class="small muted" style="line-height:1.7;">' +
@@ -1830,11 +1906,13 @@
       '<div class="section"><div class="section-head"><h2>常订品种</h2><span class="spacer"></span><button type="button" class="mini-btn" data-action="save-as-usual">存为常订</button></div><div class="chips">' + usualHtml + '</div></div>' +
       '<div class="section"><div class="section-head"><h2>本单明细</h2></div>' +
       copyLastButton +
-      '<div id="amount-warning"></div>' +
       '<div id="order-lines"></div>' +
       '<button type="button" class="btn btn-primary btn-block mt-12" data-action="add-product">＋ 添加品种</button>' +
       '</div>' +
-      '<div class="card mt-16"><div class="between"><span class="muted">合计</span><strong data-total-amount-inline>' + money(C.sumBy(editor.lines, function (l) { return l.amount; })) + '</strong></div>' +
+      (cash
+        ? '<div class="field mt-16"><label for="order-total-amount">本单总价（现金客户）</label><input class="input" id="order-total-amount" type="text" inputmode="decimal" value="' + escAttr(editor.orderTotal) + '" placeholder="需要收款时填，可留空"><div class="small muted mt-4">只有现金客户才显示金额；微信/月结不用填。</div></div>'
+        : '') +
+      '<div class="card mt-16"><div class="between"><span class="muted">合计</span><strong data-total-amount-inline>' + (cash ? money(C.isNonNegativeNumber(editor.orderTotal) ? Number(editor.orderTotal) : 0) : '—') + '</strong></div>' +
       '<div class="small muted mt-4"><span data-total-pieces-inline>' + numberText(C.sumBy(editor.lines, function (l) { return l.pieces; })) + '</span> 件 · <span data-line-count-inline>' + editor.lines.length + '</span> 行</div></div>' +
       '<div class="field mt-16"><label for="order-note">备注</label><textarea class="textarea" id="order-note" placeholder="临时要求，例如：放后门、下午送">' + esc(editor.note) + '</textarea></div>' +
       (editor.mode === 'edit' ? '<button type="button" class="btn btn-danger btn-block mt-16" data-action="delete-order">删除这张订单</button>' : '');
@@ -1849,12 +1927,12 @@
       actions: '<button type="button" class="btn btn-sm btn-primary" data-action="save-order">保存</button>'
     });
     setActionbar(
-      '<div class="totals"><div class="big" data-total-amount>' + money(C.sumBy(editor.lines, function (l) { return l.amount; })) + '</div>' +
+      '<div class="totals">' +
+      (cash ? '<div class="big" data-total-amount>' + money(C.isNonNegativeNumber(editor.orderTotal) ? Number(editor.orderTotal) : 0) + '</div>' : '') +
       '<div class="small"><span data-total-pieces>' + numberText(C.sumBy(editor.lines, function (l) { return l.pieces; })) + '</span> 件 · <span data-line-count>' + editor.lines.length + '</span> 行</div></div>' +
       '<button type="button" class="btn btn-primary" data-action="save-order">保存</button>'
     );
     renderOrderLines();
-    updateAmountWarnings();
     recalcOrder();
     bindOrderForm();
   }
@@ -1896,6 +1974,26 @@
       tripInput.addEventListener('change', function () {
         editor.tripNo = normalizeTripNo(tripInput.value, 1);
         saveDraftSoon();
+      });
+    }
+    const totalInput = document.getElementById('order-total-amount');
+    if (totalInput) {
+      totalInput.addEventListener('input', function () {
+        editor.orderTotal = totalInput.value;
+        recalcOrder();
+      });
+      totalInput.addEventListener('blur', function () {
+        const raw = totalInput.value.trim();
+        if (raw === '') {
+          editor.orderTotal = '';
+          totalInput.value = '';
+        } else if (C.isNonNegativeNumber(raw)) {
+          editor.orderTotal = C.round2(Number(raw));
+          totalInput.value = editor.orderTotal;
+        } else {
+          totalInput.value = editor.orderTotal;
+        }
+        recalcOrder();
       });
     }
     const noteInput = document.getElementById('order-note');
@@ -2013,10 +2111,6 @@
           recalcOrder();
           return;
         }
-        const unitButton = target.closest('[data-line-unit]');
-        if (unitButton) {
-          changeLineUnit(unitButton.getAttribute('data-line-unit'), unitButton.getAttribute('data-unit'));
-        }
       });
 
       linesContainer.addEventListener('input', function (event) {
@@ -2033,27 +2127,6 @@
             recalcOrder();
           }
           return;
-        }
-        const amountInput = target.closest('[data-line-amount]');
-        if (amountInput) {
-          const line = editor.lines.find(function (l) { return l.id === amountInput.getAttribute('data-line-amount'); });
-          if (!line) return;
-          const raw = amountInput.value.trim();
-          if (raw === '') {
-            line.amount = null;
-            amountInput.style.borderColor = '';
-            updateLineDom(line);
-            recalcOrder();
-            return;
-          }
-          if (C.isNonNegativeNumber(raw)) {
-            line.amount = C.round2(Number(raw));
-            amountInput.style.borderColor = '';
-            updateLineDom(line);
-            recalcOrder();
-          } else {
-            amountInput.style.borderColor = '#f59e0b';
-          }
         }
       });
 
@@ -2075,31 +2148,11 @@
           }
           return;
         }
-        const amountInput = target.closest('[data-line-amount]');
-        if (amountInput) {
-          const line = editor.lines.find(function (l) { return l.id === amountInput.getAttribute('data-line-amount'); });
-          if (!line) return;
-          const raw = amountInput.value.trim();
-          if (raw === '') {
-            line.amount = null;
-            amountInput.value = '';
-            amountInput.style.borderColor = '';
-          } else if (C.isNonNegativeNumber(raw)) {
-            line.amount = C.round2(Number(raw));
-            amountInput.value = line.amount;
-            amountInput.style.borderColor = '';
-          } else {
-            amountInput.value = line.amount === null ? '' : line.amount;
-            amountInput.style.borderColor = '';
-          }
-          updateLineDom(line);
-          recalcOrder();
-        }
       });
     }
   }
 
-  function addLine(productId, unit, qty) {
+  function addLine(productId, qty) {
     const editor = state.orderEditor;
     if (!editor || !editor.customer) return;
     const product = productById(productId);
@@ -2107,48 +2160,23 @@
       toast('品种不存在');
       return;
     }
-    const normalizedUnit = C.normalizeUnit(unit);
+    const unit = C.normalizeUnit(product.defaultUnit);
     const addQty = Math.max(1, Number(qty) || 1);
     const existing = editor.lines.find(function (line) {
-      return line.productId === productId && line.unit === normalizedUnit;
+      return line.productId === productId && line.unit === unit;
     });
     if (existing) {
       existing.qty += addQty;
       existing.pieces = C.piecesForLine(existing.qty, existing.unit);
       renderOrderLines();
       recalcOrder();
-      toast('已加到 ' + C.formatQty(existing.qty, existing.unit) + '，金额请核对');
+      toast('已加到 ' + C.formatQty(existing.qty, existing.unit));
       return;
     }
-    const line = makeLine(product, normalizedUnit, addQty);
+    const line = makeLine(product, addQty);
     editor.lines.push(line);
     renderOrderLines();
     recalcOrder();
-  }
-
-  function changeLineUnit(lineId, unit) {
-    const editor = state.orderEditor;
-    if (!editor) return;
-    const line = editor.lines.find(function (l) { return l.id === lineId; });
-    if (!line || line.unit === unit) return;
-    const existing = editor.lines.find(function (l) {
-      return l.id !== line.id && l.productId === line.productId && l.unit === unit;
-    });
-    if (existing) {
-      existing.qty += line.qty;
-      existing.amount = mergeAmounts(existing.amount, line.amount);
-      existing.pieces = C.piecesForLine(existing.qty, existing.unit);
-      editor.lines = editor.lines.filter(function (l) { return l.id !== line.id; });
-      renderOrderLines();
-      recalcOrder();
-      toast('已合并到同品种同单位，金额已相加');
-      return;
-    }
-    line.unit = unit;
-    line.pieces = C.piecesForLine(line.qty, unit);
-    renderOrderLines();
-    recalcOrder();
-    toast('单位已换，金额请核对');
   }
 
   function openProductPicker() {
@@ -2159,13 +2187,11 @@
     });
 
     const rows = products.map(function (product) {
-      const defaultUnit = C.normalizeUnit(product.defaultUnit);
-      const otherUnit = defaultUnit === '件' ? '盘' : '件';
+      const unit = C.normalizeUnit(product.defaultUnit);
       return '<div class="product-pick" data-product-row data-search="' + escAttr((product.name + ' ' + (product.note || '')).toLowerCase()) + '">' +
-        '<div class="name">' + esc(product.name) + '<div class="prices">默认按' + esc(defaultUnit) + '卖' + (product.note ? ' · ' + esc(product.note) : '') + '</div></div>' +
+        '<div class="name">' + esc(product.name) + '<div class="prices">单位：' + esc(unit) + (product.note ? ' · ' + esc(product.note) : '') + '</div></div>' +
         '<div class="pick-actions">' +
-        '<button type="button" class="btn btn-sm btn-secondary" data-pick-product="' + escAttr(product.id) + '" data-unit="' + escAttr(defaultUnit) + '">按' + esc(defaultUnit) + '</button>' +
-        '<button type="button" class="btn btn-sm btn-secondary" data-pick-product="' + escAttr(product.id) + '" data-unit="' + escAttr(otherUnit) + '">按' + esc(otherUnit) + '</button>' +
+        '<button type="button" class="btn btn-sm btn-secondary" data-pick-product="' + escAttr(product.id) + '">添加 ' + esc(unit) + '</button>' +
         '</div>' +
         '</div>';
     }).join('');
@@ -2189,7 +2215,7 @@
     }
     $$('[data-pick-product]', sheet).forEach(function (button) {
       button.addEventListener('click', function () {
-        addLine(button.getAttribute('data-pick-product'), button.getAttribute('data-unit'), 1);
+        addLine(button.getAttribute('data-pick-product'), 1);
         closeModal();
       });
     });
@@ -2202,14 +2228,14 @@
       return;
     }
     if (editor.lines.length) {
-      const ok = await confirmDialog('复制上次订单？', '当前明细会被替换成上次订单的品种、数量和单位；总价需要重新填。', { confirmText: '替换', danger: true });
+      const ok = await confirmDialog('复制上次订单？', '当前明细会被替换成上次订单的品种和数量。', { confirmText: '替换', danger: true });
       if (!ok) return;
     }
     const newLines = [];
     editor.lastOrderLines.forEach(function (oldLine) {
       const product = productById(oldLine.productId);
       if (!product || product.archived) return;
-      const unit = C.normalizeUnit(oldLine.unit);
+      const unit = C.normalizeUnit(product.defaultUnit);
       const qty = Number(oldLine.qty) || 1;
       const existing = newLines.find(function (line) {
         return line.productId === product.id && line.unit === unit;
@@ -2219,12 +2245,12 @@
         existing.pieces = C.piecesForLine(existing.qty, existing.unit);
         return;
       }
-      newLines.push(makeLine(product, unit, qty));
+      newLines.push(makeLine(product, qty));
     });
     editor.lines = newLines;
     renderOrderLines();
     recalcOrder();
-    toast('已复制上次订单，总价请按行填写');
+    toast('已复制上次订单');
   }
 
   async function saveAsUsual() {
@@ -2236,7 +2262,7 @@
     }
     const ok = await confirmDialog(
       '存为常订？',
-      '把当前明细的品种、数量和单位存为「' + editor.customer.name + '」的常订品种。只存品种、数量和单位，金额每次手填。',
+      '把当前明细的品种和数量存为「' + editor.customer.name + '」的常订品种。只存品种和数量。',
       { confirmText: '存为常订' }
     );
     if (!ok) return;
@@ -2263,7 +2289,6 @@
       if (map.has(key)) {
         const existing = map.get(key);
         existing.qty += line.qty;
-        existing.amount = mergeAmounts(existing.amount, line.amount);
         existing.pieces = C.piecesForLine(existing.qty, existing.unit);
       } else {
         map.set(key, line);
@@ -2308,33 +2333,39 @@
         toast('数量必须大于 0');
         return;
       }
-      if (line.amount === null || line.amount === undefined || line.amount === '') {
-        line.amount = null;
-      } else if (!C.isNonNegativeNumber(line.amount)) {
-        toast('总价不对：' + line.productName);
-        return;
-      } else {
-        line.amount = C.round2(Number(line.amount));
-      }
-    }
-
-    const missingCount = lines.filter(function (line) { return line.amount === null; }).length;
-    if (missingCount) {
-      const ok = await confirmDialog('还有没填的总价', '有 ' + missingCount + ' 行还没填总价，保存后会按 0 元算。确定保存吗？', { confirmText: '仍然保存', danger: true });
-      if (!ok) return;
     }
 
     const customer = editor.customer;
     const orderAreaId = editor.areaId || customer.areaId;
     const orderTripNo = normalizeTripNo(editor.tripNo, areaDefaultTrip(areaById(orderAreaId)));
-
     const original = editor.original;
+    const cash = original ? C.isCash(original) : C.isCash(customer);
+
+    let totalAmount = null;
+    if (cash) {
+      const raw = String(editor.orderTotal === null || editor.orderTotal === undefined ? '' : editor.orderTotal).trim();
+      if (raw !== '') {
+        if (!C.isNonNegativeNumber(raw)) {
+          toast('整单总价格式不对');
+          return;
+        }
+        totalAmount = C.round2(Number(raw));
+      } else {
+        const ok = await confirmDialog('还没填总价', '这是现金客户，但本单总价没填。送货时不会显示应收金额，确定保存吗？', { confirmText: '仍然保存', danger: true });
+        if (!ok) return;
+      }
+    } else if (original) {
+      totalAmount = original.totalAmount === undefined ? null : original.totalAmount;
+    }
+
     const physicalChanged = !!original && (
       linesSignature(editor.originalLines) !== linesSignature(lines) ||
       original.deliveryDate !== editor.deliveryDate ||
       C.tripNoOf(original) !== orderTripNo
     );
-    const amountChanged = !!original && C.round2(original.totalAmount) !== C.round2(C.sumBy(lines, function (l) { return C.lineTotalValue(l); }));
+    const originalAmount = original ? (Number(original.totalAmount) || 0) : 0;
+    const nextAmount = totalAmount === null ? 0 : (Number(totalAmount) || 0);
+    const amountChanged = !!original && C.round2(originalAmount) !== C.round2(nextAmount);
 
     if (original && original.delivered && (physicalChanged || amountChanged)) {
       const ok = await confirmDialog(
@@ -2345,22 +2376,23 @@
       if (!ok) return;
     }
 
-    let seq = original ? Number(original.seq) || 0 : 0;
+    let tripMeta = { maxSeq: 0, manual: false };
+    try {
+      tripMeta = await DB.getTripOrderMeta(editor.deliveryDate, orderTripNo);
+    } catch (err) {
+      toast('读取排序失败：' + errorText(err));
+      return;
+    }
     const tripChanged = !!original && C.tripNoOf(original) !== orderTripNo;
     const dayChanged = !!original && original.deliveryDate !== editor.deliveryDate;
-    if (editor.mode === 'new' || !original || tripChanged || dayChanged) {
-      try {
-        seq = (await DB.getMaxSeq(editor.deliveryDate, orderTripNo)) + 10;
-      } catch (err) {
-        toast('读取排序失败：' + errorText(err));
-        return;
-      }
-    }
+    const seq = (editor.mode === 'new' || !original || tripChanged || dayChanged)
+      ? tripMeta.maxSeq + 10
+      : (Number(original.seq) || 0);
+    const manualOrder = tripMeta.manual;
 
     const now = C.nowISO();
     const totalPieces = C.round2(C.sumBy(lines, function (line) { return line.pieces; }));
-    const totalAmount = C.round2(C.sumBy(lines, function (line) { return C.lineTotalValue(line); }));
-    const cash = original ? C.isCash(original) : C.isCash(customer);
+    const receivedAmount = original ? C.receivedAmountOf(original) : 0;
     const order = {
       id: original ? original.id : C.uid(),
       deliveryDate: editor.deliveryDate,
@@ -2372,12 +2404,16 @@
       customerAddress: customer.address || '',
       industry: customer.industry || '',
       dropPoint: customer.dropPoint || '',
+      wechatName: customer.wechatName || '',
+      needsPaperNote: !!customer.needsPaperNote,
       recycle: recycleLabel(customer.recycle),
       recycleNote: customer.recycleNote || '',
       cash: cash,
       seq: seq,
+      manualOrder: manualOrder,
       totalPieces: totalPieces,
       totalAmount: totalAmount,
+      receivedAmount: cash ? receivedAmount : 0,
       summary: C.linesSummary(lines, 3),
       note: (editor.note || '').trim(),
       loaded: original ? !!original.loaded : false,
@@ -2394,6 +2430,13 @@
       order.recycleDone = false;
       order.paymentDone = false;
     }
+    if (cash) {
+      order.paymentDone = order.totalAmount !== null && Number(order.totalAmount) > 0
+        ? receivedAmount >= Number(order.totalAmount)
+        : receivedAmount > 0;
+    } else {
+      order.paymentDone = false;
+    }
 
     const lineRecords = lines.map(function (line) {
       const record = {
@@ -2403,10 +2446,11 @@
         productName: line.productName,
         qty: line.qty,
         unit: line.unit,
-        amount: C.round2(C.lineTotalValue(line)),
         pieces: line.pieces,
         createdAt: line.createdAt || now
       };
+      /* 旧明细已有 amount/price 时保留，新明细不写 */
+      if (line.amount !== undefined && line.amount !== null) record.amount = C.round2(Number(line.amount) || 0);
       if (line.price !== undefined && line.price !== null) record.price = line.price;
       return record;
     });
@@ -2414,7 +2458,10 @@
     editor.saving = true;
     try {
       await DB.saveOrderWithLines(order, lineRecords);
-      if (editor.mode === 'new') clearDraft();
+      if (editor.mode === 'new') {
+        clearDraft();
+        editor.saved = true;
+      }
       rememberCustomer(customer.id);
       editor.dirty = false;
       const savedDate = editor.deliveryDate;
@@ -2422,7 +2469,7 @@
       const againHash = '#/order/new?fresh=1&date=' + encodeURIComponent(savedDate) + '&t=' + Date.now();
       const sheet = openModal(
         '<div class="modal-head"><h2>保存成功</h2></div>' +
-        '<div class="muted" style="font-size:15px;line-height:1.6;">' + esc(customer.name) + ' · ' + esc(tripLabel(savedTrip)) + ' · ' + numberText(totalPieces) + ' 件 · ' + money(totalAmount) + '</div>' +
+        '<div class="muted" style="font-size:15px;line-height:1.6;">' + esc(customer.name) + ' · ' + esc(tripLabel(savedTrip)) + ' · ' + numberText(totalPieces) + ' 件' + (cash && order.totalAmount !== null ? ' · ' + money(order.totalAmount) : '') + '</div>' +
         '<div class="divider"></div>' +
         '<div class="row" style="gap:10px;"><button type="button" class="btn btn-secondary" style="flex:1;" id="success-today">回今日</button><button type="button" class="btn btn-secondary" style="flex:1;" id="success-again">再录一单</button></div>' +
         '<button type="button" class="btn btn-primary btn-block mt-12" id="success-route">去装车</button>',
@@ -2544,7 +2591,7 @@
 
   function buildStatsView(orders, lines, dimKey) {
     const totalPieces = C.round2(C.sumBy(orders, function (o) { return o.totalPieces; }));
-    const totalAmount = C.round2(C.sumBy(orders, function (o) { return o.totalAmount; }));
+    const totalAmount = C.round2(C.sumBy(orders.filter(C.isCash), function (o) { return Number(o.totalAmount) || 0; }));
     const delivered = orders.filter(function (o) { return o.delivered; }).length;
     let rows = [];
 
@@ -2561,7 +2608,6 @@
             name: product ? product.name : (line.productName || '已删除品种'),
             orderIds: new Set(),
             pieces: 0,
-            amount: 0,
             units: {}
           });
         }
@@ -2570,9 +2616,6 @@
         row.pieces += line.pieces !== undefined && line.pieces !== null
           ? Number(line.pieces) || 0
           : C.piecesForLine(line.qty, line.unit);
-        row.amount += line.amount !== undefined && line.amount !== null
-          ? Number(line.amount) || 0
-          : C.lineAmount(line.qty, line.price);
         const unit = C.normalizeUnit(line.unit);
         row.units[unit] = (row.units[unit] || 0) + (Number(line.qty) || 0);
       });
@@ -2582,7 +2625,8 @@
           name: row.name,
           orderCount: row.orderIds.size,
           pieces: C.round2(row.pieces),
-          amount: C.round2(row.amount),
+          amount: null,
+          showAmount: false,
           unitsText: statsUnitsText(row.units),
           nav: ''
         };
@@ -2611,7 +2655,7 @@
         const row = map.get(key);
         row.orderCount += 1;
         row.pieces += Number(order.totalPieces) || 0;
-        row.amount += Number(order.totalAmount) || 0;
+        row.amount += C.isCash(order) ? (Number(order.totalAmount) || 0) : 0;
       });
       rows = Array.from(map.values()).map(function (row) {
         return {
@@ -2620,6 +2664,7 @@
           orderCount: row.orderCount,
           pieces: C.round2(row.pieces),
           amount: C.round2(row.amount),
+          showAmount: true,
           unitsText: '',
           nav: row.nav
         };
@@ -2627,7 +2672,9 @@
     }
 
     rows.sort(function (a, b) {
-      if (b.amount !== a.amount) return b.amount - a.amount;
+      const aa = a.amount === null ? 0 : a.amount;
+      const bb = b.amount === null ? 0 : b.amount;
+      if (bb !== aa) return bb - aa;
       if (b.pieces !== a.pieces) return b.pieces - a.pieces;
       return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
     });
@@ -2649,7 +2696,7 @@
       '<span class="stats-sub">' + row.orderCount + ' 单 · ' + numberText(row.pieces) + ' 件' +
       (row.unitsText ? ' · ' + esc(row.unitsText) : '') + '</span>' +
       '</span>' +
-      '<span class="stats-amount">' + money(row.amount) + '</span>' +
+      (row.showAmount === false ? '' : '<span class="stats-amount">' + money(row.amount || 0) + '</span>') +
       (row.nav ? '<span class="chev">' + icon('chev') + '</span>' : '');
     if (row.nav) {
       return '<button type="button" class="stats-row" data-nav="' + escAttr(row.nav) + '">' + inner + '</button>';
@@ -2677,7 +2724,7 @@
     const summaryHtml = '<div class="summary-grid">' +
       '<div class="summary-card"><div class="summary-value">' + (view ? view.orderCount : '—') + '</div><div class="summary-label">订单数</div></div>' +
       '<div class="summary-card"><div class="summary-value">' + (view ? numberText(view.totalPieces) : '—') + '</div><div class="summary-label">件数</div></div>' +
-      '<div class="summary-card"><div class="summary-value" style="font-size:18px;">' + (view ? money(view.totalAmount) : '—') + '</div><div class="summary-label">金额</div></div>' +
+      '<div class="summary-card"><div class="summary-value" style="font-size:18px;">' + (view ? money(view.totalAmount) : '—') + '</div><div class="summary-label">现金金额</div></div>' +
       '</div>';
 
     let listHtml;
@@ -2702,7 +2749,7 @@
       '<div class="between mb-8"><div class="small muted">' + esc(statsRangeText(rangeKey, range.start, range.end)) + '</div>' +
       (view ? '<div class="small muted">共 ' + view.orderCount + ' 单</div>' : '') + '</div>' +
       summaryHtml +
-      (view ? '<div class="small muted stats-note">已送 ' + view.delivered + ' 单 · 未送 ' + view.pending + ' 单 · 按金额从高到低</div>' : '') +
+      (view ? '<div class="small muted stats-note">已送 ' + view.delivered + ' 单 · 未送 ' + view.pending + ' 单 · ' + (dimKey === 'product' ? '按件数从高到低' : '按现金金额从高到低') + '</div>' : '') +
       listHtml +
       exportHtml;
   }
@@ -2712,14 +2759,14 @@
       ['统计范围', csvRangeText(range.start, range.end)],
       ['汇总方式', '按' + statsDimLabel(dimKey)],
       [],
-      ['名称', '单数', '件数', '金额', '数量明细']
+      ['名称', '单数', '件数', '现金金额', '数量明细']
     ];
     view.rows.forEach(function (row) {
       rows.push([
         row.name,
         row.orderCount,
         C.round2(row.pieces),
-        Number(row.amount).toFixed(2),
+        row.showAmount === false ? '' : Number(row.amount || 0).toFixed(2),
         row.unitsText
       ]);
     });
@@ -2942,7 +2989,7 @@
     const exportedAt = C.nowISO();
     return {
       format: 'egg-delivery-backup',
-      version: 2,
+      version: 3,
       appVersion: APP_VERSION,
       exportedAt: exportedAt,
       counts: counts,
@@ -3065,7 +3112,7 @@
         return;
       }
 
-      if (Number(payload.version) > 2) {
+      if (Number(payload.version) > 3) {
         await dialog({ title: '备份文件版本太新', message: '这个备份来自更新版本的 App，请先更新 App 再恢复。' });
         return;
       }
@@ -3138,20 +3185,129 @@
     });
   }
 
+  async function renderIndustries() {
+    const list = (state.industries && state.industries.length ? state.industries : INDUSTRIES).slice();
+    const rows = list.map(function (name) {
+      const used = state.customers.filter(function (c) { return c.industry === name; }).length;
+      return '<div class="list-row" style="align-items:center;">' +
+        '<span class="main"><span class="title">' + esc(name) + '</span><span class="sub">' + used + ' 个客户在用</span></span>' +
+        '<span class="row" style="gap:6px;">' +
+        '<button type="button" class="mini-btn" data-edit-industry="' + escAttr(name) + '">改名</button>' +
+        '<button type="button" class="mini-btn danger" data-delete-industry="' + escAttr(name) + '">删除</button>' +
+        '</span></div>';
+    }).join('');
+
+    setScreen({
+      title: '行业管理',
+      tab: 'more',
+      back: '#/settings',
+      html: '<div class="banner blue"><div class="banner-main"><strong>行业是客户档案里的下拉选项</strong>改名会同步更新已有客户；删除后老客户保留原行业，新客户选不到。</div></div>' +
+        '<div class="list-card" style="padding:0 14px;">' + (rows || '<div class="empty" style="padding:24px 0;">还没有行业</div>') + '</div>' +
+        '<button type="button" class="btn btn-primary btn-block mt-16" id="add-industry">＋ 新增行业</button>',
+      actions: '<button type="button" class="btn btn-sm btn-primary" id="add-industry-top">新增</button>'
+    });
+
+    async function saveIndustryList(nextList) {
+      await DB.setSetting('industries', nextList);
+      state.industries = nextList.slice();
+    }
+
+    function openIndustryEditor(oldName) {
+      const isEdit = typeof oldName === 'string' && oldName !== '';
+      const sheet = openModal(
+        '<div class="modal-head"><h2>' + (isEdit ? '行业改名' : '新增行业') + '</h2><button type="button" class="icon-btn" data-modal-close aria-label="关闭">' + icon('close') + '</button></div>' +
+        '<div class="field"><label for="industry-name">行业名称</label><input class="input" id="industry-name" type="text" value="' + escAttr(isEdit ? oldName : '') + '" placeholder="例如：餐饮"></div>' +
+        (isEdit ? '<div class="small muted mb-12">改名会同步更新已有客户的行业。</div>' : '') +
+        '<button type="button" class="btn btn-primary btn-block" id="industry-save">保存</button>',
+        { focus: false }
+      );
+      sheet.querySelector('#industry-save').addEventListener('click', async function () {
+        const name = sheet.querySelector('#industry-name').value.trim();
+        if (!name) {
+          toast('请填行业名称');
+          return;
+        }
+        const base = (state.industries && state.industries.length ? state.industries : INDUSTRIES).slice();
+        if (base.some(function (item) { return item === name && item !== oldName; })) {
+          toast('已经有这个行业');
+          return;
+        }
+        let nextList;
+        if (isEdit) {
+          nextList = base.map(function (item) { return item === oldName ? name : item; });
+        } else {
+          nextList = base.concat([name]);
+        }
+        try {
+          await saveIndustryList(nextList);
+          if (isEdit && name !== oldName) {
+            const now = C.nowISO();
+            const changed = state.customers.filter(function (c) { return c.industry === oldName; }).map(function (c) {
+              return Object.assign({}, c, { industry: name, updatedAt: now });
+            });
+            if (changed.length) await DB.saveCustomers(changed);
+          }
+          await refreshBaseData();
+          closeModal();
+          renderIndustries();
+          toast(isEdit ? '行业已改名' : '行业已添加');
+        } catch (err) {
+          toast('保存失败：' + errorText(err));
+        }
+      });
+    }
+
+    document.getElementById('add-industry').addEventListener('click', function () { openIndustryEditor(''); });
+    const topAdd = document.getElementById('add-industry-top');
+    if (topAdd) topAdd.addEventListener('click', function () { openIndustryEditor(''); });
+
+    $$('[data-edit-industry]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        openIndustryEditor(button.getAttribute('data-edit-industry'));
+      });
+    });
+    $$('[data-delete-industry]').forEach(function (button) {
+      button.addEventListener('click', async function () {
+        const name = button.getAttribute('data-delete-industry');
+        const used = state.customers.filter(function (c) { return c.industry === name; }).length;
+        const ok = await confirmDialog(
+          '删除行业“' + name + '”？',
+          used
+            ? '有 ' + used + ' 个客户还在用这个行业。删除后他们保留原行业，只是新客户选不到。'
+            : '删除后新客户选不到这个行业。',
+          { confirmText: '删除', danger: true }
+        );
+        if (!ok) return;
+        try {
+          const base = (state.industries && state.industries.length ? state.industries : INDUSTRIES).slice();
+          await saveIndustryList(base.filter(function (item) { return item !== name; }));
+          await refreshBaseData();
+          renderIndustries();
+          toast('行业已删除');
+        } catch (err) {
+          toast('删除失败：' + errorText(err));
+        }
+      });
+    });
+  }
+
   async function renderSettings() {
     const token = ++state.renderToken;
     let counts = {};
     let estimate = null;
     let lastBackup = '';
+    let boardTrolley = true;
     try {
       const results = await Promise.all([
         DB.getCounts(),
         navigator.storage && navigator.storage.estimate ? navigator.storage.estimate() : Promise.resolve(null),
-        DB.getSetting('lastBackupAt', '')
+        DB.getSetting('lastBackupAt', ''),
+        DB.getSetting('boardTrolleyReminder', true)
       ]);
       counts = results[0];
       estimate = results[1];
       lastBackup = results[2];
+      boardTrolley = results[3] !== false;
     } catch (err) {
       toast('读取设置失败：' + errorText(err));
     }
@@ -3172,6 +3328,8 @@
       '<div class="settings-row"><span class="muted">上次备份</span><strong>' + esc(lastBackup ? backupAgeText(lastBackup) : '还没备份过') + '</strong></div>' +
       '</div>' +
       '<div class="banner blue mt-16"><div class="banner-main"><strong>数据只在这台手机里</strong>记得每周导出备份；换手机前先备份。</div></div>' +
+      '<div class="card mt-16"><label class="checkline"><input type="checkbox" id="board-trolley" ' + (boardTrolley ? 'checked' : '') + '> 发车提醒带板车</label></div>' +
+      '<button type="button" class="btn btn-secondary btn-block mt-12" data-nav="#/industries">行业管理</button>' +
       '<div class="section"><button type="button" class="btn btn-danger btn-block" id="clear-test-data">清空所有业务数据</button>' +
       '<div class="small muted mt-8">会删除客户、品种、订单；片区保留。清空前请先导出备份，清空后不能恢复。</div></div>';
 
@@ -3181,6 +3339,18 @@
       back: '#/more',
       html: html
     });
+
+    const boardToggle = document.getElementById('board-trolley');
+    if (boardToggle) {
+      boardToggle.addEventListener('change', async function () {
+        try {
+          await DB.setSetting('boardTrolleyReminder', boardToggle.checked);
+          toast(boardToggle.checked ? '发车会提醒带板车' : '已关闭带板车提醒');
+        } catch (err) {
+          toast('保存失败：' + errorText(err));
+        }
+      });
+    }
 
     document.getElementById('clear-test-data').addEventListener('click', async function () {
       const first = await confirmDialog('清空所有业务数据？', '客户、品种、订单都会删除，片区保留。建议先导出备份。', { confirmText: '继续', danger: true });
@@ -3205,23 +3375,23 @@
       '<div class="card"><div class="card-title">每天怎么用</div><div class="small" style="line-height:1.8;">' +
       '1. 微信接单后，点底部“录单”。<br>' +
       '2. 选客户，点常订品种，改数量。<br>' +
-      '3. 检查件数和金额，点“保存”。<br>' +
+      '3. 检查件数；现金客户再填一个整单总价，点“保存”。<br>' +
       '4. 点“去装车”，选第几趟，按装车顺序装货；装好一单勾一单。<br>' +
-      '5. 点“发车”进入本趟送货，按第 1 站到最后一站送。<br>' +
+      '5. 点“发车”（会提醒带板车），进入片区送货列表，勾选确认送达。<br>' +
       '6. 一趟送完回仓库，切到下一趟继续装、继续送。<br>' +
-      '7. 收工在“今日”看每趟件数，最后看全天总件数、总金额。' +
+      '7. 收工在“今日”看各品类件数/盘数和现金待收。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">一天多趟怎么用</div><div class="small" style="line-height:1.8;">' +
       '录单时，“第几趟”默认跟片区；客户临时加单，可以改到别的趟。<br>' +
       '装车页、送货页顶部点“第 1 趟 / 第 2 趟…”切换，每趟单独装车、单独发车、单独看件数。<br>' +
-      '每趟底部都有“全天合计”，最后核对一天的总件数。<br>' +
-      '片区只决定默认趟次和颜色；一趟里的送货顺序，用“调整顺序”自由上移/下移。' +
+      '每趟先看本趟件数；今日页再看全天各品类件数/盘数。<br>' +
+      '默认按片区集中送；需要跨片区调整时，点“调整顺序”上移/下移，再点“恢复片区顺序”可还原。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">装车和送货怎么用</div><div class="small" style="line-height:1.8;">' +
       '装车页默认是倒序：本趟第 1 站最后装，最后一站最先装。<br>' +
       '临时加单会排在本趟最后；点“调整顺序”用上移/下移改，装车顺序会自动反过来。<br>' +
-      '送货页点“开始送货”，一站一屏：放货点、电话、地图、回收、收款都在上面。<br>' +
-      '到站勾“已送达”“已收箱”“已收款”，再点“下一站”。' +
+      '送货页按片区集中；点客户名看电话、地图、明细；勾选框确认送达，确认后不能撤销。<br>' +
+      '回收用 <strong>● 盘</strong> / <strong>▭ 箱+盘</strong> 图标提醒，只显示、不用勾。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">件数怎么算</div><div class="small" style="line-height:1.8;">' +
       '整箱：单位“件”，数量就是件数。例如白蛋 5 件 = 5 件。<br>' +
@@ -3229,10 +3399,9 @@
       '同一张单里，同一个品种同一个单位会自动合并，不会算多。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">总价怎么填</div><div class="small" style="line-height:1.8;">' +
-      '每条明细填一个本行总价，订单总价会自动相加。<br>' +
-      '数量只用来算件数和装车；改数量不会自动改总价，记得核对。<br>' +
-      '总价没填就保存，会先提醒；确认后按 0 元算。<br>' +
-      '不再需要维护品种单价、今日价或专属价。' +
+      '品种不再设价格，录单只填品种和数量。<br>' +
+      '只有客户勾了“￥ 现场收现金”，才在整单填一个总价；微信/月结不用填。<br>' +
+      '总价可以留空；留空保存会提醒，送货时显示“未填总价”。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">一天可以多单</div><div class="small" style="line-height:1.8;">' +
       '同一个客户同一天可以建多张订单。选这个客户时，会问“加原单”还是“新建一单”。<br>' +
@@ -3240,14 +3409,15 @@
       '今日和送货列表会在客户名旁标“第 N 单”，避免看错。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">收款和回收怎么看</div><div class="small" style="line-height:1.8;">' +
-      '客户档案里勾了“￥ 现场收现金”，送货页才会显示 ￥ 和应收金额，可勾“已收款”。<br>' +
-      '不勾就是微信转账，送货页不显示收款方式。<br>' +
-      '回收偏好：<strong>● 盘</strong> = 只收蛋盘，<strong>▭ 箱+盘</strong> = 箱和蛋盘都收；都不收不显示。' +
+      '客户档案里勾了“￥ 现场收现金”，送货页才会显示 ￥ 和应收金额。<br>' +
+      '点 ￥ 填“本次收回金额”，默认剩余全部；少收显示差额，不记欠款。<br>' +
+      '不勾就是微信转账，送货页不显示收款。<br>' +
+      '回收偏好：<strong>● 盘</strong> = 只收蛋盘，<strong>▭ 箱+盘</strong> = 箱和蛋盘都收；图标只显示提醒。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">统计和 CSV</div><div class="small" style="line-height:1.8;">' +
       '更多 → 统计。可以看今天、本周、本月或自定义日期；按客户、片区、品种、趟次汇总。<br>' +
-      '底部点“导出当前统计 CSV”，会打开分享或直接下载，Excel 能打开。<br>' +
-      'CSV 里有客户和金额，只给自己看，别发群。' +
+      '按品种只看件数/盘数；按客户/片区/趟次只统计现金金额。<br>' +
+      '底部点“导出当前统计 CSV”，会打开分享或直接下载，Excel 能打开。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">备份和恢复</div><div class="small" style="line-height:1.8;">' +
       '更多 → 数据备份 → 导出备份文件。iPhone 上可以存到“文件”或发给自己。<br>' +
@@ -3356,7 +3526,7 @@
       '</button>' +
       '<div class="route-side">' +
       '<span class="route-pieces">' + numberText(order.totalPieces) + ' 件</span>' +
-      '<span class="route-amount">' + money(order.totalAmount) + '</span>' +
+      (C.orderHasAmount(order) ? '<span class="route-amount">' + money(order.totalAmount) + '</span>' : '') +
       checkboxHtml +
       '</div>' +
       '</div>' +
@@ -3384,17 +3554,18 @@
 
     const mode = state.routeMode === 'delivery' ? 'delivery' : 'load';
     const sorting = !!state.routeSorting && mode === 'delivery';
+    const manual = C.tripIsManual(orders);
     const ordered = mode === 'load'
       ? C.sortOrdersForTripLoading(orders, state.areas)
       : C.withTripPositions(orders, state.areas);
 
     const totalPieces = C.round2(C.sumBy(orders, function (o) { return o.totalPieces; }));
-    const totalAmount = C.round2(C.sumBy(orders, function (o) { return o.totalAmount; }));
+    const totalAmount = C.round2(C.sumBy(orders, function (o) { return C.orderAmount(o); }));
     const loadedPieces = C.round2(C.sumBy(orders.filter(function (o) { return o.loaded || o.delivered; }), function (o) { return o.totalPieces; }));
     const unloadedPieces = C.round2(totalPieces - loadedPieces);
     const deliveredCount = orders.filter(function (o) { return o.delivered; }).length;
     const dayPieces = C.round2(C.sumBy(allOrders, function (o) { return o.totalPieces; }));
-    const dayAmount = C.round2(C.sumBy(allOrders, function (o) { return o.totalAmount; }));
+    const dayAmount = C.round2(C.sumBy(allOrders, function (o) { return C.orderAmount(o); }));
     const dayTrips = C.tripNumbersOf(allOrders).length;
 
     const cardsHtml = ordered.map(function (order, index) {
@@ -3403,15 +3574,14 @@
     }).join('');
 
     const modeHint = mode === 'load'
-      ? '倒序装车：本趟第 1 站最后装，最后一站最先装。点客户名可改单；临时加单后点“调整顺序”移动。'
-      : '正序送货：从本趟第 1 站送到最后一站。点客户名可改单。';
+      ? (manual ? '本趟已手动排序：装车顺序仍是送货倒序。' : '默认按片区集中；同一片区就近送。装车是送货倒序。')
+      : (manual ? '本趟已手动排序：按你调整的顺序送；装车会自动反过来。' : '默认按片区集中，片区内按顺序送；装车会自动反过来。');
 
     const toolbar =
       '<div class="route-toolbar">' +
-      '<div class="segmented route-switch">' +
-      '<button type="button" data-route-mode="load" class="' + (mode === 'load' ? 'active' : '') + '">装车顺序</button>' +
-      '<button type="button" data-route-mode="delivery" class="' + (mode === 'delivery' ? 'active' : '') + '">送货顺序</button>' +
-      '</div>' +
+      '<div class="between"><strong>' + (mode === 'load' ? '装车顺序' : '送货顺序') + '</strong>' +
+      '<button type="button" class="mini-btn" data-route-mode="' + (mode === 'load' ? 'delivery' : 'load') + '">' +
+      (mode === 'load' ? '看送货顺序' : '看装车顺序') + '</button></div>' +
       '<div class="route-hint">' + esc(modeHint) + '</div>' +
       '</div>';
 
@@ -3421,13 +3591,14 @@
       '<div class="summary-card' + (loadedPieces > 0 ? ' loaded' : '') + '"><div class="summary-value">' + numberText(loadedPieces) + '</div><div class="summary-label">已装</div></div>' +
       '<div class="summary-card' + (unloadedPieces > 0 ? ' unloaded' : '') + '"><div class="summary-value">' + numberText(unloadedPieces) + '</div><div class="summary-label">未装</div></div>' +
       '</div>' +
-      '<div class="small muted mt-8">本趟 ' + orders.length + ' 单 · 总金额 ' + money(totalAmount) + ' · 已送 ' + deliveredCount + ' 单</div>';
+      '<div class="small muted mt-8">本趟 ' + orders.length + ' 单' + (totalAmount ? ' · 总金额 ' + money(totalAmount) : '') + ' · 已送 ' + deliveredCount + ' 单</div>';
 
     const actionRow = orders.length
       ? '<div class="row mt-12" style="gap:8px;">' +
         '<button type="button" class="btn btn-secondary" style="flex:1;" data-action="toggle-sort">' + (sorting ? '完成调整' : '调整顺序') + '</button>' +
         '<button type="button" class="btn btn-primary" style="flex:1;" data-action="depart">发车</button>' +
-        '</div>'
+        '</div>' +
+        (sorting && manual ? '<button type="button" class="btn btn-secondary btn-block mt-8" data-action="reset-area-order">恢复片区顺序</button>' : '')
       : '';
 
     const sortingBanner = sorting
@@ -3485,6 +3656,13 @@
       });
     });
 
+    const resetButton = document.querySelector('[data-action="reset-area-order"]');
+    if (resetButton) {
+      resetButton.addEventListener('click', function () {
+        resetTripToAreaOrder(tripNo);
+      });
+    }
+
     const sortButton = document.querySelector('[data-action="toggle-sort"]');
     if (sortButton) {
       sortButton.addEventListener('click', function () {
@@ -3528,6 +3706,18 @@
         '本趟还没装完',
         tripLabel(tripNo) + '还有 ' + numberText(unloadedPieces) + ' 件没勾“已装”。确定现在发车吗？',
         { confirmText: '仍然发车', danger: true }
+      );
+      if (!ok) return;
+    }
+    let boardTrolley = true;
+    try {
+      boardTrolley = (await DB.getSetting('boardTrolleyReminder', true)) !== false;
+    } catch (err) { /* 读取失败默认提醒 */ }
+    if (boardTrolley) {
+      const ok = await confirmDialog(
+        '带板车了吗？',
+        '发车前确认一下板车在车上，避免到点再回来拿。',
+        { confirmText: '已带，发车' }
       );
       if (!ok) return;
     }
@@ -3577,7 +3767,7 @@
       reordered[target] = temp;
       const now = C.nowISO();
       const updates = reordered.map(function (item, i) {
-        return Object.assign({}, item, { seq: (i + 1) * 10, updatedAt: now });
+        return Object.assign({}, item, { seq: (i + 1) * 10, manualOrder: true, updatedAt: now });
       });
       await DB.saveOrders(updates);
       if (location.hash.indexOf('#/route') === 0) {
@@ -3588,22 +3778,76 @@
     }
   }
 
+  async function resetTripToAreaOrder(tripNo) {
+    try {
+      const date = state.selectedDate;
+      const orders = await DB.getOrdersByDate(date);
+      const tripOrders = orders.filter(function (o) { return C.tripNoOf(o) === tripNo; });
+      const sorted = C.sortOrdersByArea(tripOrders, state.areas);
+      const now = C.nowISO();
+      const updates = sorted.map(function (item, i) {
+        return Object.assign({}, item, { seq: (i + 1) * 10, manualOrder: false, updatedAt: now });
+      });
+      await DB.saveOrders(updates);
+      state.routeSorting = false;
+      await renderRoute({ trip: tripNo });
+      toast('已恢复片区顺序');
+    } catch (err) {
+      toast('恢复失败：' + errorText(err));
+    }
+  }
+
   /* ---------------- 送货 ---------------- */
 
-  function stopRowHtml(order, area, isNext, ordinal) {
-    const cls = 'stop-row' + (order.delivered ? ' is-done' : '') + (isNext ? ' is-next' : '');
-    return '<button type="button" class="' + cls + '" data-stop-id="' + escAttr(order.id) + '" data-delivery-pos="' + order.deliveryPos + '" data-nav="#/delivery/' + escAttr(order.id) + '" style="' + areaStyle(area) + '">' +
-      '<span class="stop-badge">' + order.deliveryPos + '</span>' +
-      '<span class="stop-main">' +
-      '<span class="stop-title">' + esc(order.customerName || '未命名客户') + (ordinal ? ' <span class="chip chip-outline">第 ' + ordinal + ' 单</span>' : '') + '</span>' +
-      '<span class="stop-sub">' + esc(area.name) + ' · ' + esc(order.summary || '') + '</span>' +
-      '<span class="status-row">' + statusChips(order) + '</span>' +
+  function stopRowHtml(order, area, ordinal) {
+    const recycle = C.recycleDisplay(order.recycle);
+    const cash = C.isCash(order);
+    const received = C.receivedAmountOf(order);
+    const due = C.orderDue(order);
+    let payText = '';
+    if (cash) {
+      if (C.orderHasAmount(order)) {
+        payText = due > 0 ? '￥待收 ' + money(due) : '￥已收 ' + money(received);
+      } else {
+        payText = '￥未填总价';
+      }
+    }
+    const tags = [];
+    if (cash) tags.push('<span class="chip chip-outline">￥</span>');
+    if (order.needsPaperNote) tags.push('<span class="chip chip-orange">送货单</span>');
+    if (ordinal) tags.push('<span class="chip chip-outline">第 ' + ordinal + ' 单</span>');
+    return '<div class="stop-row' + (order.delivered ? ' is-done' : '') + '" data-stop-id="' + escAttr(order.id) + '" style="' + areaStyle(area) + '">' +
+      '<label class="stop-check"><input type="checkbox" data-stop-deliver="' + escAttr(order.id) + '" ' + (order.delivered ? 'checked disabled' : '') + ' aria-label="确认送达"></label>' +
+      '<button type="button" class="stop-main" data-nav="#/delivery/' + escAttr(order.id) + '">' +
+      '<span class="stop-title">' + esc(order.customerName || '未命名客户') + tags.join('') + '</span>' +
+      '<span class="stop-sub">' + esc(area.name) + (order.wechatName ? ' · 微信：' + esc(order.wechatName) : '') + ' · ' + esc(order.summary || '') + '</span>' +
+      '<span class="stop-meta">' + numberText(order.totalPieces) + ' 件' + (payText ? ' · ' + esc(payText) : '') + '</span>' +
+      '</button>' +
+      '<span class="stop-actions">' +
+      (recycle ? '<span class="recycle-mark" title="' + esc(recycle.label) + '">' + esc(recycle.symbol) + '</span>' : '') +
+      (cash ? '<button type="button" class="mini-btn pay-btn" data-stop-collect="' + escAttr(order.id) + '" ' + (order.paymentDone ? 'disabled' : '') + '>￥</button>' : '') +
       '</span>' +
-      '<span class="stop-side">' +
-      '<span class="stop-pieces">' + numberText(order.totalPieces) + ' 件</span>' +
-      '<span class="stop-amount">' + money(order.totalAmount) + '</span>' +
-      '</span>' +
-      '</button>';
+      '</div>';
+  }
+
+  function deliveryRowsHtml(route, allOrders) {
+    const counts = {};
+    route.forEach(function (order) {
+      counts[order.areaId] = (counts[order.areaId] || 0) + 1;
+    });
+    let html = '';
+    let lastAreaId = null;
+    route.forEach(function (order) {
+      const area = areaById(order.areaId) || fallbackArea();
+      if (order.areaId !== lastAreaId) {
+        if (lastAreaId !== null) html += '</div>';
+        html += '<div class="delivery-area"><div class="area-head"><span class="area-dot"></span><span class="area-name">' + esc(area.name) + '</span><span class="area-count">' + (counts[order.areaId] || 0) + ' 单</span></div>';
+        lastAreaId = order.areaId;
+      }
+      html += stopRowHtml(order, area, orderOrdinalFor(order, allOrders));
+    });
+    if (lastAreaId !== null) html += '</div>';
+    return html;
   }
 
   async function renderDeliveryList(options) {
@@ -3625,81 +3869,28 @@
     const orders = allOrders.filter(function (o) { return C.tripNoOf(o) === tripNo; });
     const route = C.withTripPositions(orders, state.areas);
     const totalPieces = C.round2(C.sumBy(orders, function (o) { return o.totalPieces; }));
-    const totalAmount = C.round2(C.sumBy(orders, function (o) { return o.totalAmount; }));
     const deliveredCount = route.filter(function (o) { return o.delivered; }).length;
     const pendingCount = route.length - deliveredCount;
-    const nextStop = route.find(function (o) { return !o.delivered; }) || null;
-    const pendingCash = route.filter(function (o) {
-      return o.delivered && C.isCash(o) && !o.paymentDone;
-    });
-    const pendingRecycle = route.filter(function (o) {
-      return o.delivered && C.recycleDisplay(o.recycle) && !o.recycleDone;
-    });
-    const pendingCashAmount = C.round2(C.sumBy(pendingCash, function (o) { return o.totalAmount; }));
-    const cashOrdersTrip = route.filter(C.isCash);
-    const cashOrdersDay = allOrders.filter(C.isCash);
-    const cashDoneAmount = C.round2(C.sumBy(route.filter(function (o) {
-      return C.isCash(o) && o.paymentDone;
-    }), function (o) { return o.totalAmount; }));
+    const cashOrders = orders.filter(C.isCash);
+    const cashDue = C.round2(C.sumBy(cashOrders, function (o) { return C.orderDue(o); }));
+    const cashReceived = C.round2(C.sumBy(cashOrders, function (o) { return C.receivedAmountOf(o); }));
     const tripDone = orders.length > 0 && deliveredCount === orders.length;
+    const allDayDone = allOrders.length > 0 && allOrders.every(function (o) { return o.delivered; });
     const dayTrips = C.tripNumbersOf(allOrders);
     const dayPieces = C.round2(C.sumBy(allOrders, function (o) { return o.totalPieces; }));
-    const dayAmount = C.round2(C.sumBy(allOrders, function (o) { return o.totalAmount; }));
-    const dayCashDone = C.round2(C.sumBy(allOrders.filter(function (o) {
-      return C.isCash(o) && o.paymentDone;
-    }), function (o) { return o.totalAmount; }));
-    const allDayDone = allOrders.length > 0 && allOrders.every(function (o) { return o.delivered; });
-    const nextTripNo = dayTrips.find(function (no) {
-      return no !== tripNo && allOrders.some(function (o) {
-        return C.tripNoOf(o) === no && !o.delivered;
-      });
-    });
-
-    const banners = [];
-    if (pendingCash.length) {
-      banners.push('<div class="banner"><div class="banner-main"><strong>本趟还有 ' + pendingCash.length + ' 单现金没收</strong>共 ' + money(pendingCashAmount) + '。</div></div>');
-    }
-    if (pendingRecycle.length) {
-      banners.push('<div class="banner"><div class="banner-main"><strong>本趟还有 ' + pendingRecycle.length + ' 单没收箱盘</strong>到站后记得提醒。</div></div>');
-    }
 
     let doneCard = '';
-    if (allDayDone) {
+    if (tripDone) {
       doneCard = '<div class="done-card">' +
         '<div class="done-mark">' + icon('check') + '</div>' +
-        '<div><h2>今天全部送完</h2><p>' + dayTrips.length + ' 趟 · ' + allOrders.length + ' 单 · ' + numberText(dayPieces) + ' 件 · ' + money(dayAmount) + '</p>' +
-        (cashOrdersDay.length ? '<p class="small">现金已收 ' + money(dayCashDone) + '</p>' : '') + '</div>' +
-        '</div>';
-    } else if (tripDone) {
-      doneCard = '<div class="done-card">' +
-        '<div class="done-mark">' + icon('check') + '</div>' +
-        '<div><h2>' + tripLabel(tripNo) + '全部送完</h2><p>' + orders.length + ' 单 · ' + numberText(totalPieces) + ' 件 · ' + money(totalAmount) + '</p>' +
-        (nextTripNo
-          ? '<button type="button" class="btn btn-primary mt-12" data-nav="#/delivery?trip=' + nextTripNo + '">去' + tripLabel(nextTripNo) + ' · ' + allOrders.filter(function (o) { return C.tripNoOf(o) === nextTripNo && !o.delivered; }).length + ' 单待送</button>'
-          : '') +
-        '</div>' +
-        '</div>';
+        '<div><h2>' + (allDayDone ? '今天全部送完' : tripLabel(tripNo) + '全部送完') + '</h2>' +
+        '<p>' + (allDayDone ? dayTrips.length + ' 趟 · ' + allOrders.length + ' 单 · ' + numberText(dayPieces) + ' 件' : orders.length + ' 单 · ' + numberText(totalPieces) + ' 件') + '</p>' +
+        (cashOrders.length ? '<p class="small">￥ 待收 ' + money(cashDue) + ' · 已收 ' + money(cashReceived) + '</p>' : '') +
+        '</div></div>';
     }
 
-    const startHtml = nextStop
-      ? '<button type="button" class="btn btn-primary btn-block btn-lg mt-12" data-nav="#/delivery/' + escAttr(nextStop.id) + '">' +
-        (deliveredCount > 0 ? '继续送货' : '开始送货') + ' · ' + tripLabel(tripNo) + ' 第 ' + nextStop.deliveryPos + ' 站</button>'
-      : (!tripDone && orders.length ? '<button type="button" class="btn btn-secondary btn-block mt-12" data-nav="#/delivery/' + escAttr(route[0].id) + '">从头查看第 1 站</button>' : '');
-
-    const rows = route.map(function (order) {
-      const area = areaById(order.areaId) || fallbackArea();
-      return stopRowHtml(order, area, nextStop && order.id === nextStop.id, orderOrdinalFor(order, allOrders));
-    }).join('');
-
-    const dayTotal = allOrders.length
-      ? '<div class="day-total mt-16">' +
-        '<div class="between"><span class="day-total-label">全天合计</span><strong class="day-total-value">' + numberText(dayPieces) + ' 件</strong></div>' +
-        '<div class="small muted mt-4">' + dayTrips.length + ' 趟 · ' + allOrders.length + ' 单 · ' + money(dayAmount) + '</div>' +
-        '</div>'
-      : '';
-
-    const listHtml = allOrders.length
-      ? '<div class="section">' + rows + '</div>' + dayTotal
+    const listHtml = orders.length
+      ? '<div class="section">' + deliveryRowsHtml(route, allOrders) + '</div>'
       : '<div class="empty"><div class="empty-icon">' + icon('pin') + '</div><h3>这天还没有订单</h3><p>先录单，再送货。</p><button type="button" class="btn btn-primary mt-16" data-nav="#/order/new?date=' + encodeURIComponent(date) + '">新建订单</button></div>';
 
     const html =
@@ -3710,10 +3901,11 @@
       '<div class="summary-card' + (deliveredCount > 0 ? ' loaded' : '') + '"><div class="summary-value">' + deliveredCount + '</div><div class="summary-label">已送达</div></div>' +
       '<div class="summary-card' + (pendingCount > 0 ? ' unloaded' : '') + '"><div class="summary-value">' + pendingCount + '</div><div class="summary-label">待送达</div></div>' +
       '</div>' +
-      '<div class="small muted mt-8">本趟 ' + numberText(totalPieces) + ' 件 · 总额 ' + money(totalAmount) + (cashOrdersTrip.length ? ' · 现金已收 ' + money(cashDoneAmount) : '') + '</div>' +
+      (cashOrders.length
+        ? '<div class="pay-card"><div class="pay-row"><span class="label">￥ 现场收</span><span class="value">待收 ' + money(cashDue) + ' · 已收 ' + money(cashReceived) + '</span></div></div>'
+        : '') +
+      '<div class="small muted mt-8">本趟 ' + numberText(totalPieces) + ' 件</div>' +
       doneCard +
-      startHtml +
-      banners.join('') +
       listHtml;
 
     setScreen({
@@ -3735,6 +3927,34 @@
         navigate('#/delivery?trip=' + nextTrip);
       });
     });
+
+    $$('[data-stop-deliver]').forEach(function (input) {
+      input.addEventListener('change', async function () {
+        if (input.disabled) {
+          input.checked = true;
+          return;
+        }
+        if (!input.checked) return;
+        const orderId = input.getAttribute('data-stop-deliver');
+        const order = orders.find(function (o) { return o.id === orderId; });
+        const ok = await confirmDialog(
+          '确认送达 ' + (order ? order.customerName : '') + '？',
+          '确认后不能撤销，请核对货和单据。',
+          { confirmText: '确认送达' }
+        );
+        if (!ok) {
+          input.checked = false;
+          return;
+        }
+        await markOrderDelivered(orderId, tripNo);
+      });
+    });
+
+    $$('[data-stop-collect]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        openCollectDialog(button.getAttribute('data-stop-collect'), tripNo);
+      });
+    });
   }
 
   function deliveryLinesHtml(lines, order) {
@@ -3747,15 +3967,13 @@
       return '<div class="detail-line">' +
         '<span class="detail-name">' + esc(line.productName) + '</span>' +
         '<span class="detail-qty">' + esc(qtyText) + trayHint + '</span>' +
-        '<span class="detail-amount">' + money(C.lineTotalValue(line)) + '</span>' +
         '</div>';
     }).join('');
     return (rows || '<div class="small muted">没有明细</div>') +
-      '<div class="detail-total"><span>合计</span><span>' + numberText(order.totalPieces) + ' 件 · ' + money(order.totalAmount) + '</span></div>';
+      '<div class="detail-total"><span>合计</span><span>' + numberText(order.totalPieces) + ' 件</span></div>';
   }
 
-  async function renderDeliveryStop(orderId, options) {
-    const opts = options || {};
+  async function renderDeliveryStop(orderId) {
     const token = ++state.renderToken;
     let order;
     try {
@@ -3800,9 +4018,6 @@
       return;
     }
     const area = areaById(current.areaId) || fallbackArea();
-    const nextStop = route.find(function (o) {
-      return o.deliveryPos > current.deliveryPos && !o.delivered;
-    }) || null;
     const cash = C.isCash(current);
     const recycle = C.recycleDisplay(current.recycle);
     const ordinal = orderOrdinalFor(current, orders);
@@ -3813,43 +4028,23 @@
     const mapBtn = current.customerAddress
       ? '<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="https://maps.apple.com/?q=' + encodeURIComponent(current.customerAddress) + '">' + icon('map') + ' 地图</a>'
       : '';
-    const notLoadedBanner = (!current.loaded && !current.delivered)
-      ? '<div class="banner"><div class="banner-main"><strong>这单还没勾装车</strong>确认货在车上，再送这一站。</div></div>'
-      : '';
-
-    let recycleHtml = '';
-    if (recycle) {
-      recycleHtml = '<div class="focus-card">' +
-        '<div class="between"><div><div class="focus-label">回收</div><div class="focus-value">' + esc(recycle.compact) + '</div></div>' +
-        (current.recycleDone ? '<span class="chip chip-green">已收</span>' : '<span class="chip chip-orange">待收</span>') +
-        '</div>' +
-        (current.recycleNote ? '<div class="small muted mt-4">' + esc(current.recycleNote) + '</div>' : '') +
-        '<button type="button" class="btn ' + (current.recycleDone ? 'btn-secondary' : 'btn-primary') + ' btn-block mt-12" data-toggle-recycle>' +
-        (current.recycleDone ? '✓ 已收（点一下撤销）' : (current.recycle === '只收蛋盘' ? '标记已收蛋盘' : '标记已收箱和蛋盘')) +
-        '</button></div>';
-    }
-
-    let paymentHtml = '';
-    if (cash) {
-      paymentHtml = '<div class="focus-card">' +
-        '<div class="between"><div><div class="focus-label">收款</div><div class="focus-value">￥ 现场收</div></div>' +
-        '<div class="pay-big">' + money(current.totalAmount) + '</div></div>' +
-        (current.paymentDone ? '<div class="chip chip-green mt-8">已收款</div>' : '<div class="chip chip-orange mt-8">待收款</div>') +
-        '<button type="button" class="btn ' + (current.paymentDone ? 'btn-secondary' : 'btn-primary') + ' btn-block mt-12" data-toggle-payment>' +
-        (current.paymentDone ? '✓ 已收款（点一下撤销）' : '标记已收款 ' + money(current.totalAmount)) +
-        '</button></div>';
-    }
+    const payText = cash
+      ? (C.orderHasAmount(current)
+        ? (C.orderDue(current) > 0 ? '￥ 待收 ' + money(C.orderDue(current)) : '￥ 已收 ' + money(C.receivedAmountOf(current)))
+        : '￥ 未填总价')
+      : '微信/转账';
+    const paperChip = current.needsPaperNote ? '<span class="chip chip-orange">送货单</span>' : '';
 
     const html =
-      notLoadedBanner +
       '<div class="delivery-hero" style="' + areaStyle(area) + '">' +
       '<div class="between"><span class="station-pill">' + esc(tripLabel(tripNo)) + ' · 第 ' + current.deliveryPos + ' 站 / 共 ' + route.length + ' 站</span>' +
       '<span class="small muted">' + esc(C.formatDateCN(date)) + '</span></div>' +
-      '<div class="delivery-title">' + esc(current.customerName || '未命名客户') + (ordinal ? ' <span class="chip chip-outline">第 ' + ordinal + ' 单</span>' : '') + '</div>' +
-      '<div class="delivery-sub">' + esc([area.name, current.industry].filter(Boolean).join(' · ')) + '</div>' +
+      '<div class="delivery-title">' + esc(current.customerName || '未命名客户') + (ordinal ? ' <span class="chip chip-outline">第 ' + ordinal + ' 单</span>' : '') + paperChip + '</div>' +
+      '<div class="delivery-sub">' + esc([area.name, current.industry, current.wechatName ? '微信：' + current.wechatName : ''].filter(Boolean).join(' · ')) + '</div>' +
       '<div class="delivery-facts">' +
-      '<span class="delivery-fact"><span>应收</span><strong>' + money(current.totalAmount) + '</strong></span>' +
-      '<span class="delivery-fact"><span>回收</span><strong>' + esc(recycle ? recycle.compact : '不收') + '</strong></span>' +
+      '<span class="delivery-fact"><span>件数</span><strong>' + numberText(current.totalPieces) + ' 件</strong></span>' +
+      (recycle ? '<span class="delivery-fact"><span>回收</span><strong>' + esc(recycle.compact) + '</strong></span>' : '') +
+      (cash ? '<span class="delivery-fact"><span>现金</span><strong>' + esc(payText) + '</strong></span>' : '') +
       '</div>' +
       ((phoneBtn || mapBtn) ? '<div class="delivery-contact">' + phoneBtn + mapBtn + '</div>' : '') +
       '<div class="status-row mt-8">' + statusChips(current) + '</div>' +
@@ -3863,118 +4058,106 @@
       '<div class="section-head"><h2>明细</h2><span class="spacer"></span><span class="small muted">共 ' + numberText(current.totalPieces) + ' 件</span></div>' +
       deliveryLinesHtml(lines, current) +
       '</div>' +
-      (current.note ? '<div class="focus-card"><div class="focus-label">备注</div><div class="small" style="line-height:1.7;">' + esc(current.note) + '</div></div>' : '') +
-      recycleHtml +
-      paymentHtml;
+      (current.note ? '<div class="focus-card"><div class="focus-label">备注</div><div class="small" style="line-height:1.7;">' + esc(current.note) + '</div></div>' : '');
 
     setScreen({
-      title: tripLabel(tripNo) + ' · 第 ' + current.deliveryPos + ' 站 / 共 ' + route.length + ' 站',
+      title: '订单详情',
       subtitle: current.customerName || '',
       tab: 'delivery',
       back: '#/delivery?trip=' + tripNo,
       noTabbar: true,
       html: html
     });
-
-    const nextLabel = nextStop ? '下一站 · 第 ' + nextStop.deliveryPos + ' 站' : '回本趟列表';
-    const actionHtml = current.delivered
-      ? '<button type="button" class="btn btn-secondary" style="flex:1;" data-delivery-action="undo-deliver">撤销送达</button>' +
-        '<button type="button" class="btn btn-primary" style="flex:1;" data-delivery-action="next">' + nextLabel + '</button>'
-      : '<button type="button" class="btn btn-secondary" style="flex:1;" data-delivery-action="next">' + nextLabel + '</button>' +
-        '<button type="button" class="btn btn-primary" style="flex:1;" data-delivery-action="deliver">✓ 已送达</button>';
-    setActionbar(actionHtml);
-
-    const deliverButton = document.querySelector('[data-delivery-action="deliver"]');
-    if (deliverButton) deliverButton.addEventListener('click', function () {
-      setOrderDelivered(current.id, true);
-    });
-    const undoButton = document.querySelector('[data-delivery-action="undo-deliver"]');
-    if (undoButton) undoButton.addEventListener('click', function () {
-      setOrderDelivered(current.id, false);
-    });
-    const nextButton = document.querySelector('[data-delivery-action="next"]');
-    if (nextButton) nextButton.addEventListener('click', function () {
-      goNextStop(current.id, current.delivered, tripNo);
-    });
-    const recycleButton = document.querySelector('[data-toggle-recycle]');
-    if (recycleButton) recycleButton.addEventListener('click', function () {
-      toggleOrderFlag(current.id, 'recycleDone', '回收');
-    });
-    const paymentButton = document.querySelector('[data-toggle-payment]');
-    if (paymentButton) paymentButton.addEventListener('click', function () {
-      toggleOrderFlag(current.id, 'paymentDone', '收款');
-    });
-
-    if (opts.keepScroll) {
-      window.scrollTo(0, opts.scrollY || 0);
-    }
+    setActionbar('');
   }
 
-  async function setOrderDelivered(orderId, delivered) {
+  async function markOrderDelivered(orderId, tripNo) {
     try {
       const order = await DB.getOrder(orderId);
       if (!order) {
         toast('订单不存在');
         return;
       }
-      order.delivered = !!delivered;
-      if (delivered) order.loaded = true;
+      if (order.delivered) return;
+      order.delivered = true;
+      order.loaded = true;
       order.updatedAt = C.nowISO();
       await DB.saveOrder(order);
-      toast(delivered ? '已标记送达' : '已撤销送达', 1400);
-      if (location.hash.indexOf('#/delivery/' + orderId) === 0) {
-        await renderDeliveryStop(orderId, { keepScroll: true, scrollY: window.scrollY });
-      }
+      toast('已确认送达', 1400);
+      await renderDeliveryList({ trip: tripNo });
     } catch (err) {
       toast('保存失败：' + errorText(err));
     }
   }
 
-  async function toggleOrderFlag(orderId, field, label) {
-    try {
-      const order = await DB.getOrder(orderId);
-      if (!order) {
-        toast('订单不存在');
-        return;
-      }
-      order[field] = !order[field];
-      order.updatedAt = C.nowISO();
-      await DB.saveOrder(order);
-      toast(order[field] ? label + '已勾选' : label + '已撤销', 1400);
-      if (location.hash.indexOf('#/delivery/' + orderId) === 0) {
-        await renderDeliveryStop(orderId, { keepScroll: true, scrollY: window.scrollY });
-      }
-    } catch (err) {
-      toast('保存失败：' + errorText(err));
-    }
-  }
-
-  async function goNextStop(currentId, delivered, tripNo) {
-    if (!delivered) {
-      const ok = await confirmDialog(
-        '这站还没勾已送达',
-        '确定先去下一站吗？回来还可以补勾。',
-        { confirmText: '先去下一站' }
+  function openCollectDialog(orderId, tripNo) {
+    DB.getOrder(orderId).then(function (order) {
+      if (!order || !C.isCash(order)) return;
+      const total = Number(order.totalAmount);
+      const hasTotal = Number.isFinite(total) && total > 0;
+      const received = C.receivedAmountOf(order);
+      const due = C.orderDue(order);
+      const sheet = openModal(
+        '<div class="modal-head"><h2>收款 · ' + esc(order.customerName || '') + '</h2><button type="button" class="icon-btn" data-modal-close aria-label="关闭">' + icon('close') + '</button></div>' +
+        '<div class="settings-row"><span class="muted">本单总价</span><strong>' + (hasTotal ? money(total) : '未填') + '</strong></div>' +
+        '<div class="settings-row"><span class="muted">已收</span><strong>' + money(received) + '</strong></div>' +
+        '<div class="settings-row"><span class="muted">剩余</span><strong>' + (hasTotal ? money(due) : '—') + '</strong></div>' +
+        '<div class="field mt-12"><label for="collect-amount">本次收回金额</label><input class="input" id="collect-amount" type="text" inputmode="decimal" value="' + escAttr(due > 0 ? due : '') + '" placeholder="填本次实际收回"></div>' +
+        '<div class="small muted" id="collect-diff"></div>' +
+        '<div class="row mt-16" style="gap:8px;">' +
+        '<button type="button" class="btn btn-secondary" style="flex:1;" id="collect-cancel">取消</button>' +
+        '<button type="button" class="btn btn-primary" style="flex:1;" id="collect-save">确认收款</button>' +
+        '</div>',
+        { focus: false }
       );
-      if (!ok) return;
-    }
-    try {
-      const date = state.selectedDate;
-      const orders = await DB.getOrdersByDate(date);
-      const targetTrip = normalizeTripNo(tripNo, state.selectedTrip);
-      const route = C.withTripPositions(orders.filter(function (o) {
-        return C.tripNoOf(o) === targetTrip;
-      }), state.areas);
-      const current = route.find(function (o) { return o.id === currentId; });
-      const basePos = current ? current.deliveryPos : 0;
-      const next = route.find(function (o) {
-        return o.deliveryPos > basePos && !o.delivered;
+      const input = sheet.querySelector('#collect-amount');
+      const diff = sheet.querySelector('#collect-diff');
+      function updateDiff() {
+        const raw = input.value.trim();
+        if (!hasTotal) {
+          diff.textContent = '本单未填总价，只记录收回金额。';
+          return;
+        }
+        if (raw === '' || !C.isNonNegativeNumber(raw)) {
+          diff.textContent = '请输入本次收回金额。';
+          return;
+        }
+        const after = C.round2(total - received - Number(raw));
+        diff.textContent = after > 0 ? '收完还差 ' + money(after) : (after === 0 ? '正好收满' : '会多收 ' + money(-after));
+      }
+      input.addEventListener('input', updateDiff);
+      updateDiff();
+      input.focus();
+      sheet.querySelector('#collect-cancel').addEventListener('click', closeModal);
+      sheet.querySelector('#collect-save').addEventListener('click', async function () {
+        const raw = input.value.trim();
+        if (!C.isNonNegativeNumber(raw) || Number(raw) <= 0) {
+          toast('请填本次收回金额');
+          return;
+        }
+        try {
+          const fresh = await DB.getOrder(orderId);
+          if (!fresh) return;
+          const freshTotal = Number(fresh.totalAmount);
+          const freshHasTotal = Number.isFinite(freshTotal) && freshTotal > 0;
+          const base = C.receivedAmountOf(fresh);
+          let nextReceived = C.round2(base + Number(raw));
+          if (freshHasTotal) nextReceived = Math.min(freshTotal, nextReceived);
+          fresh.receivedAmount = nextReceived;
+          fresh.paymentDone = freshHasTotal ? nextReceived >= freshTotal : nextReceived > 0;
+          fresh.updatedAt = C.nowISO();
+          await DB.saveOrder(fresh);
+          closeModal();
+          await renderDeliveryList({ trip: tripNo });
+          const left = freshHasTotal ? C.round2(freshTotal - nextReceived) : 0;
+          toast(left > 0 ? '已收 ' + money(nextReceived) + '，还差 ' + money(left) : '已收 ' + money(nextReceived), 2400);
+        } catch (err) {
+          toast('保存失败：' + errorText(err));
+        }
       });
-      if (next) navigate('#/delivery/' + next.id);
-      else navigate('#/delivery?trip=' + targetTrip);
-    } catch (err) {
-      toast('读取下一站失败：' + errorText(err));
-    }
+    }).catch(function (err) {
+      toast('读取订单失败：' + errorText(err));
+    });
   }
 
   /* ---------------- 初始化 ---------------- */

@@ -168,6 +168,34 @@
     return null;
   }
 
+  /* 订单金额只对现金单生效；非现金单一律按 0 */
+  function orderAmount(order) {
+    return isCash(order) ? (Number(order && order.totalAmount) || 0) : 0;
+  }
+
+  function orderHasAmount(order) {
+    const total = Number(order && order.totalAmount);
+    return isCash(order) && Number.isFinite(total) && total > 0;
+  }
+
+  function receivedAmountOf(order) {
+    if (!order) return 0;
+    const raw = order.receivedAmount;
+    if (raw !== null && raw !== undefined && raw !== '') {
+      const v = Number(raw);
+      if (Number.isFinite(v) && v >= 0) return round2(v);
+    }
+    const total = Number(order.totalAmount);
+    if (order.paymentDone && Number.isFinite(total) && total > 0) return round2(total);
+    return 0;
+  }
+
+  function orderDue(order) {
+    const total = Number(order && order.totalAmount);
+    if (!Number.isFinite(total) || total <= 0) return 0;
+    return round2(Math.max(0, total - receivedAmountOf(order)));
+  }
+
   /* 明细金额：优先手填 amount；旧明细没有 amount 时回退 qty × price */
   function lineTotalValue(line) {
     if (!line) return 0;
@@ -249,21 +277,44 @@
     return Number.isFinite(n) && n > 0 ? n : 1;
   }
 
-  /* 一趟内的顺序：seq 为主；旧数据 seq 相同再按片区、创建时间兜底 */
-  function sortOrdersForTrip(orders, areas) {
+  /* 一趟内默认按片区顺序；手动调整过的趟按 seq */
+  function sortOrdersByArea(orders, areas) {
     const areaOrder = new Map();
     sortAreas(areas).forEach(function (area, index) {
       areaOrder.set(area.id, index);
     });
     return (orders || []).slice().sort(function (a, b) {
-      const as = Number(a.seq) || 0;
-      const bs = Number(b.seq) || 0;
-      if (as !== bs) return as - bs;
       const ao = areaOrder.has(a.areaId) ? areaOrder.get(a.areaId) : 9999;
       const bo = areaOrder.has(b.areaId) ? areaOrder.get(b.areaId) : 9999;
       if (ao !== bo) return ao - bo;
-      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+      const as = Number(a.seq) || 0;
+      const bs = Number(b.seq) || 0;
+      if (as !== bs) return as - bs;
+      const ac = String(a.createdAt || '');
+      const bc = String(b.createdAt || '');
+      if (ac !== bc) return ac.localeCompare(bc);
+      return String(a.id || '').localeCompare(String(b.id || ''));
     });
+  }
+
+  function tripIsManual(orders) {
+    return (orders || []).some(function (order) { return order.manualOrder === true; });
+  }
+
+  /* 一趟内的顺序：手动调整过的趟按 seq；否则片区优先 */
+  function sortOrdersForTrip(orders, areas) {
+    if (tripIsManual(orders)) {
+      return (orders || []).slice().sort(function (a, b) {
+        const as = Number(a.seq) || 0;
+        const bs = Number(b.seq) || 0;
+        if (as !== bs) return as - bs;
+        const ac = String(a.createdAt || '');
+        const bc = String(b.createdAt || '');
+        if (ac !== bc) return ac.localeCompare(bc);
+        return String(a.id || '').localeCompare(String(b.id || ''));
+      });
+    }
+    return sortOrdersByArea(orders, areas);
   }
 
   function withTripPositions(orders, areas) {
@@ -387,8 +438,14 @@
     piecesForLine: piecesForLine,
     lineAmount: lineAmount,
     isCash: isCash,
+    orderAmount: orderAmount,
+    orderHasAmount: orderHasAmount,
+    receivedAmountOf: receivedAmountOf,
+    orderDue: orderDue,
     recycleDisplay: recycleDisplay,
     lineTotalValue: lineTotalValue,
+    sortOrdersByArea: sortOrdersByArea,
+    tripIsManual: tripIsManual,
     productPrice: productPrice,
     productHasUnit: productHasUnit,
     unitPriceLabel: unitPriceLabel,

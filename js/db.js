@@ -244,6 +244,32 @@
     return putOne('customers', customer);
   }
 
+  function saveCustomers(customers) {
+    return runTransaction(['customers'], 'readwrite', function (tx) {
+      const store = tx.objectStore('customers');
+      (customers || []).forEach(function (customer) {
+        store.put(customer);
+      });
+    });
+  }
+
+  function deleteCustomer(id) {
+    return runTransaction(['customers', 'customerPrices'], 'readwrite', function (tx) {
+      tx.objectStore('customers').delete(id);
+      const index = tx.objectStore('customerPrices').index('by_customer');
+      return new Promise(function (resolve, reject) {
+        const req = index.openCursor(IDBKeyRange.only(id));
+        req.onerror = function () { reject(req.error); };
+        req.onsuccess = function () {
+          const cursor = req.result;
+          if (!cursor) { resolve(true); return; }
+          tx.objectStore('customerPrices').delete(cursor.primaryKey);
+          cursor.continue();
+        };
+      });
+    });
+  }
+
   function getProducts(includeArchived) {
     return getAll('products').then(function (list) {
       if (!includeArchived) return list.filter(function (p) { return !p.archived; });
@@ -367,6 +393,21 @@
         if (orderTrip !== targetTrip) return max;
         return Math.max(max, Number(order.seq) || 0);
       }, 0);
+    });
+  }
+
+  function getTripOrderMeta(deliveryDate, tripNo) {
+    const targetTrip = Math.max(1, Math.floor(Number(tripNo)) || 1);
+    return getAll('orders', 'by_deliveryDate', deliveryDate).then(function (orders) {
+      let maxSeq = 0;
+      let manual = false;
+      orders.forEach(function (order) {
+        const orderTrip = Math.max(1, Math.floor(Number(order.tripNo)) || 1);
+        if (orderTrip !== targetTrip) return;
+        maxSeq = Math.max(maxSeq, Number(order.seq) || 0);
+        if (order.manualOrder === true) manual = true;
+      });
+      return { maxSeq: maxSeq, manual: manual };
     });
   }
 
@@ -532,6 +573,17 @@
       if (order.cash !== undefined && typeof order.cash !== 'boolean') {
         return { ok: false, message: '订单的收款标记不是有效值', counts: null };
       }
+      if (order.totalAmount !== undefined && order.totalAmount !== null &&
+          (!Number.isFinite(Number(order.totalAmount)) || Number(order.totalAmount) < 0)) {
+        return { ok: false, message: '订单总价不是有效值', counts: null };
+      }
+      if (order.receivedAmount !== undefined && order.receivedAmount !== null &&
+          (!Number.isFinite(Number(order.receivedAmount)) || Number(order.receivedAmount) < 0)) {
+        return { ok: false, message: '订单收回金额不是有效值', counts: null };
+      }
+      if (order.manualOrder !== undefined && typeof order.manualOrder !== 'boolean') {
+        return { ok: false, message: '订单手动排序标记不是有效值', counts: null };
+      }
       orderIds.add(order.id);
     }
 
@@ -539,6 +591,12 @@
       const customer = data.customers[i];
       if (customer && customer.cash !== undefined && typeof customer.cash !== 'boolean') {
         return { ok: false, message: '客户的收款标记不是有效值', counts: null };
+      }
+      if (customer && customer.wechatName !== undefined && typeof customer.wechatName !== 'string') {
+        return { ok: false, message: '客户的微信名称不是有效值', counts: null };
+      }
+      if (customer && customer.needsPaperNote !== undefined && typeof customer.needsPaperNote !== 'boolean') {
+        return { ok: false, message: '客户的送货单标记不是有效值', counts: null };
       }
     }
 
@@ -591,6 +649,14 @@
       if (settingKeys.has(setting.key)) {
         return { ok: false, message: '设置数据里有重复的 key', counts: null };
       }
+      if (setting.key === 'industries') {
+        const list = setting.value;
+        if (!Array.isArray(list) || list.some(function (item) {
+          return typeof item !== 'string' || !item.trim();
+        }) || new Set(list).size !== list.length) {
+          return { ok: false, message: '行业列表不是有效值', counts: null };
+        }
+      }
       settingKeys.add(setting.key);
     }
 
@@ -623,6 +689,8 @@
     getCustomers: getCustomers,
     getCustomer: getCustomer,
     saveCustomer: saveCustomer,
+    saveCustomers: saveCustomers,
+    deleteCustomer: deleteCustomer,
     getProducts: getProducts,
     getProduct: getProduct,
     saveProduct: saveProduct,
@@ -641,6 +709,7 @@
     getOrderForCustomerDate: getOrderForCustomerDate,
     getLastOrderForCustomer: getLastOrderForCustomer,
     getMaxSeq: getMaxSeq,
+    getTripOrderMeta: getTripOrderMeta,
     saveOrder: saveOrder,
     saveOrders: saveOrders,
     saveOrderWithLines: saveOrderWithLines,
