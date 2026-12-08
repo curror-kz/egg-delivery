@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.6.2';
+  const APP_VERSION = '0.6.3';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -773,7 +773,6 @@
       '<div id="usual-empty" class="small muted ' + (usualItems.length ? 'hidden' : '') + '">还没有常订品种。录单时可以点“存为常订”自动生成，也可以在这里加。</div>' +
       '</div>' +
       '<div class="field mt-16"><label for="customer-note">备注</label><textarea class="textarea" id="customer-note" placeholder="其他偏好，例如：只收蛋盘、下午送">' + esc(customer ? customer.note : '') + '</textarea></div>' +
-      '<button type="button" class="btn btn-primary btn-block" id="customer-save-bottom">' + (isEdit ? '保存修改' : '保存客户') + '</button>' +
       '</form>';
 
     setScreen({
@@ -943,7 +942,7 @@
       event.preventDefault();
       saveCustomerForm();
     });
-    ['customer-save-top', 'customer-save-bottom', 'customer-save-bar'].forEach(function (id) {
+    ['customer-save-top', 'customer-save-bar'].forEach(function (id) {
       const button = document.getElementById(id);
       if (button) {
         button.addEventListener('click', function (event) {
@@ -1121,7 +1120,6 @@
     }).join('');
 
     const html =
-      '<div class="row mb-12" style="gap:8px;"><button type="button" class="btn btn-primary" style="flex:1;" data-nav="#/products/new">＋ 新增品种</button></div>' +
       '<div class="list-card" style="padding:0 14px;">' + (rows || '<div class="empty" style="padding:28px 0;"><div class="empty-icon">' + icon('tag') + '</div><h3>还没有品种</h3><p>先添加 6–10 个常卖品种。</p></div>') + '</div>';
 
     setScreen({
@@ -1155,7 +1153,6 @@
       '</div><div class="help">一个品种只用一个单位，录单不能切换；同一品种要按件和盘卖，请建两个品种（如“白蛋-件”“白蛋-盘”）。</div></div>' +
       '<div class="field"><label for="product-note">备注</label><input class="input" id="product-note" type="text" value="' + escAttr(product ? product.note : '') + '" placeholder="规格等，选填"></div>' +
       '<label class="checkline mb-16"><input type="checkbox" id="product-archived" ' + (product && product.archived ? 'checked' : '') + '> 停用这个品种（历史订单保留，录单不再显示）</label>' +
-      '<button type="button" class="btn btn-primary btn-block" id="product-save-bottom">' + (isEdit ? '保存修改' : '保存品种') + '</button>' +
       '</form>';
 
     setScreen({
@@ -1225,7 +1222,7 @@
       event.preventDefault();
       saveProductForm();
     });
-    ['product-save-top', 'product-save-bottom', 'product-save-bar'].forEach(function (id) {
+    ['product-save-top', 'product-save-bar'].forEach(function (id) {
       const button = document.getElementById(id);
       if (button) {
         button.addEventListener('click', function (event) {
@@ -1250,8 +1247,7 @@
 
     const html =
       '<div class="banner blue"><div class="banner-main"><strong>片区决定默认趟次和颜色</strong>录单时按片区带出趟次；每趟内的送货顺序在装车页自由调整。片区暂不支持删除，避免客户丢失归属。</div></div>' +
-      '<div class="list-card" style="padding:0 14px;">' + (rows || '<div class="empty" style="padding:28px 0;"><p>还没有片区</p></div>') + '</div>' +
-      '<button type="button" class="btn btn-primary btn-block mt-16" data-nav="#/areas/new">＋ 新增片区</button>';
+      '<div class="list-card" style="padding:0 14px;">' + (rows || '<div class="empty" style="padding:28px 0;"><p>还没有片区</p></div>') + '</div>';
 
     setScreen({
       title: '片区管理',
@@ -1625,10 +1621,6 @@
     const editor = state.orderEditor;
     if (!editor) return;
     const customers = activeCustomers();
-    const recentIds = recentCustomerIds();
-    const recent = recentIds.map(function (id) { return customerById(id); }).filter(function (customer) {
-      return customer && !customer.archived;
-    });
     const sortedAreas = C.sortAreas(state.areas);
     const groups = [];
     const groupMap = new Map();
@@ -1653,13 +1645,6 @@
         '<span class="chev">' + icon('chev') + '</span></button>';
     }
 
-    const recentHtml = recent.length
-      ? '<div class="card mb-12" data-customer-group style="padding:0 14px;"><div class="area-head" style="margin-top:12px;"><span class="area-name" style="color:var(--muted);">最近</span></div>' +
-      recent.map(function (customer) {
-        return customerRow(customer, areaById(customer.areaId) || fallbackArea());
-      }).join('') + '</div>'
-      : '';
-
     const groupsHtml = groups.map(function (group) {
       return '<div class="card mb-12" data-customer-group style="' + areaStyle(group.area) + ';padding:0 14px;">' +
         '<div class="area-head" style="margin-top:12px;"><span class="area-dot"></span><span class="area-name">' + esc(group.area.name) + '</span><span class="area-count">' + group.customers.length + ' 户</span></div>' +
@@ -1669,7 +1654,7 @@
 
     const html =
       '<div class="search-wrap">' + icon('search') + '<input class="input" id="order-customer-search" type="search" placeholder="搜索客户、电话、地址" autocomplete="off"></div>' +
-      (customers.length ? (recentHtml + groupsHtml) : '<div class="empty"><div class="empty-icon">' + icon('users') + '</div><h3>还没有客户</h3><p>先添加常送客户，再回来录单。</p><button type="button" class="btn btn-primary mt-16" data-nav="#/customers/new">新增客户</button></div>') +
+      (customers.length ? groupsHtml : '<div class="empty"><div class="empty-icon">' + icon('users') + '</div><h3>还没有客户</h3><p>先添加常送客户，再回来录单。</p><button type="button" class="btn btn-primary mt-16" data-nav="#/customers/new">新增客户</button></div>') +
       '<div id="order-customer-empty" class="empty hidden"><p>没有找到匹配的客户。</p></div>';
 
     setScreen({
@@ -1909,8 +1894,6 @@
       (cash
         ? '<div class="field mt-16"><label for="order-total-amount">本单总价（现金客户）</label><input class="input" id="order-total-amount" type="text" inputmode="decimal" value="' + escAttr(editor.orderTotal) + '" placeholder="需要收款时填，可留空"><div class="small muted mt-4">只有现金客户才显示金额；微信/月结不用填。</div></div>'
         : '') +
-      '<div class="card mt-16"><div class="between"><span class="muted">合计</span><strong data-total-amount-inline>' + (cash ? money(C.isNonNegativeNumber(editor.orderTotal) ? Number(editor.orderTotal) : 0) : '—') + '</strong></div>' +
-      '<div class="small muted mt-4"><span data-total-pieces-inline>' + numberText(C.sumBy(editor.lines, function (l) { return l.pieces; })) + '</span> 件 · <span data-line-count-inline>' + editor.lines.length + '</span> 行</div></div>' +
       '<div class="field mt-16"><label for="order-note">备注</label><textarea class="textarea" id="order-note" placeholder="临时要求，例如：放后门、下午送">' + esc(editor.note) + '</textarea></div>' +
       (editor.mode === 'edit' ? '<button type="button" class="btn btn-danger btn-block mt-16" data-action="delete-order">删除这张订单</button>' : '');
 
@@ -3206,8 +3189,7 @@
       tab: 'more',
       back: '#/more',
       html: '<div class="banner blue"><div class="banner-main"><strong>行业是客户档案里的下拉选项</strong>改名会同步更新已有客户；删除后老客户保留原行业，新客户选不到。</div></div>' +
-        '<div class="list-card" style="padding:0 14px;">' + (rows || '<div class="empty" style="padding:24px 0;">还没有行业</div>') + '</div>' +
-        '<button type="button" class="btn btn-primary btn-block mt-16" id="add-industry">＋ 新增行业</button>',
+        '<div class="list-card" style="padding:0 14px;">' + (rows || '<div class="empty" style="padding:24px 0;">还没有行业</div>') + '</div>',
       actions: '<button type="button" class="btn btn-sm btn-primary" id="add-industry-top">新增</button>'
     });
 
@@ -3261,7 +3243,6 @@
       });
     }
 
-    document.getElementById('add-industry').addEventListener('click', function () { openIndustryEditor(''); });
     const topAdd = document.getElementById('add-industry-top');
     if (topAdd) topAdd.addEventListener('click', function () { openIndustryEditor(''); });
 
@@ -3394,7 +3375,7 @@
       '装车页默认是倒序：本趟第 1 站最后装，最后一站最先装。<br>' +
       '装车卡只标“收现金”和“送货单”，不再重复显示待装状态；发车按钮只保留顶部一个。<br>' +
       '临时加单会排在本趟最后；点“调整顺序”用上移/下移改，装车顺序会自动反过来。<br>' +
-      '送货页按片区集中；点客户名看电话、地图、明细；勾选直接确认送达；取消勾选会先弹撤销提示。<br>' +
+      '送货页按片区集中；点客户名看电话、地图、明细；勾选直接确认送达；取消勾选会先弹撤销提示；送达后整单文字划线。<br>' +
       '回收用 <strong>● 盘</strong> / <strong>▭ 箱+盘</strong> 图标提醒，只显示、不用勾。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">件数怎么算</div><div class="small" style="line-height:1.8;">' +
@@ -3591,8 +3572,7 @@
       '</div>';
 
     const summary =
-      '<div class="summary-grid">' +
-      '<div class="summary-card"><div class="summary-value">' + numberText(totalPieces) + '</div><div class="summary-label">本趟件数</div></div>' +
+      '<div class="summary-grid cols-2">' +
       '<div class="summary-card' + (loadedPieces > 0 ? ' loaded' : '') + '"><div class="summary-value">' + numberText(loadedPieces) + '</div><div class="summary-label">已装</div></div>' +
       '<div class="summary-card' + (unloadedPieces > 0 ? ' unloaded' : '') + '"><div class="summary-value">' + numberText(unloadedPieces) + '</div><div class="summary-label">未装</div></div>' +
       '</div>' +
@@ -3629,7 +3609,7 @@
 
     setScreen({
       title: '装车',
-      subtitle: C.formatDateCN(date),
+      subtitle: '',
       tab: 'route',
       html: html,
       actions: '<button type="button" class="btn btn-sm btn-secondary" data-nav="#/order/new?date=' + encodeURIComponent(date) + '">＋ 加单</button>'
@@ -3822,7 +3802,7 @@
     return '<div class="stop-row' + (order.delivered ? ' is-done' : '') + '" data-stop-id="' + escAttr(order.id) + '" style="' + areaStyle(area) + '">' +
       '<label class="stop-check"><input type="checkbox" data-stop-deliver="' + escAttr(order.id) + '" ' + (order.delivered ? 'checked' : '') + ' aria-label="确认送达"></label>' +
       '<button type="button" class="stop-main" data-nav="#/delivery/' + escAttr(order.id) + '">' +
-      '<span class="stop-title">' + esc(order.customerName || '未命名客户') + tags.join('') + '</span>' +
+      '<span class="stop-title"><span class="stop-name">' + esc(order.customerName || '未命名客户') + '</span>' + tags.join('') + '</span>' +
       '<span class="stop-sub">' + esc(area.name) + (order.wechatName ? ' · 微信：' + esc(order.wechatName) : '') + ' · ' + esc(order.summary || '') + '</span>' +
       '<span class="stop-meta">' + numberText(order.totalPieces) + ' 件' + (payText ? ' · ' + esc(payText) : '') + '</span>' +
       '</button>' +
@@ -3907,13 +3887,12 @@
       (cashOrders.length
         ? '<div class="pay-card"><div class="pay-row"><span class="label">现场收现金</span><span class="value">待收 ' + money(cashDue) + ' · 已收 ' + money(cashReceived) + '</span></div></div>'
         : '') +
-      '<div class="small muted mt-8">本趟 ' + numberText(totalPieces) + ' 件</div>' +
       doneCard +
       listHtml;
 
     setScreen({
       title: '送货',
-      subtitle: C.formatDateCN(date),
+      subtitle: '',
       tab: 'delivery',
       html: html
     });
