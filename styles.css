@@ -622,6 +622,8 @@ body.has-actionbar .view { padding-bottom: calc(104px + var(--safe-bottom)); }
   margin-top: 10px;
 }
 
+.line-controls-single { grid-template-columns: 1fr; }
+
 .stepper {
   display: flex;
   align-items: center;
@@ -1089,6 +1091,49 @@ body.no-tabbar .toast { bottom: calc(84px + var(--safe-bottom)); }
 }
 .stop-pieces { font-size: 15px; font-weight: 900; white-space: nowrap; }
 .stop-amount { font-size: 12px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+
+.stop-check {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+}
+.stop-check input {
+  width: 24px;
+  height: 24px;
+  accent-color: var(--primary);
+}
+button.stop-main {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stop-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.stop-meta { margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--text); }
+.stop-actions { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.recycle-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--warning-50);
+  color: var(--warning);
+  font-size: 15px;
+  font-weight: 900;
+}
+.pay-btn { color: var(--primary); border-color: var(--primary-50); background: var(--primary-50); }
+.delivery-area { margin-bottom: 14px; }
+.delivery-area .area-head { margin: 2px 0 8px; }
 
 .delivery-hero {
   margin-bottom: 12px;
