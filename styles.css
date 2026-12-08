@@ -348,6 +348,16 @@ body.has-actionbar .view { padding-bottom: calc(104px + var(--safe-bottom)); }
 
 .order-main { flex: 1; min-width: 0; }
 
+.inline-wechat {
+  display: inline-block;
+  max-width: 100%;
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .order-title {
   font-size: 17px;
   font-weight: 800;
