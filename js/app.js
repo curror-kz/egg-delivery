@@ -4,9 +4,14 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.6.4';
+  const APP_VERSION = '0.6.5';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
+
+  const scrollMemory = new Map();
+  let currentRouteHash = location.hash || '#/today';
+  let lastScrollY = window.scrollY || 0;
+  let pendingRouteScroll = null;
 
   const INDUSTRIES = ['餐饮', '超市', '菜市场', '干货店', '食堂', '个人', '其他'];
   const RECYCLE_OPTIONS = ['只收蛋盘', '箱盘都收', '都不收'];
@@ -195,7 +200,15 @@
     document.body.classList.toggle('no-tabbar', !!opts.noTabbar);
     updateTabbar(opts.tab || 'today');
     clearActionbar();
-    if (opts.scroll !== false) window.scrollTo(0, 0);
+    if (opts.scroll !== false) {
+      if (pendingRouteScroll !== null) {
+        const target = pendingRouteScroll;
+        pendingRouteScroll = null;
+        window.scrollTo(0, target);
+      } else {
+        window.scrollTo(0, 0);
+      }
+    }
   }
 
   function updateTabbar(activeTab) {
@@ -4183,7 +4196,15 @@
       if (event.key === 'Escape') closeModal();
     });
 
+    window.addEventListener('scroll', function () {
+      lastScrollY = window.scrollY;
+    }, { passive: true });
+
     window.addEventListener('hashchange', function () {
+      scrollMemory.set(currentRouteHash, lastScrollY);
+      const nextHash = location.hash || '#/today';
+      pendingRouteScroll = scrollMemory.has(nextHash) ? scrollMemory.get(nextHash) : null;
+      currentRouteHash = nextHash;
       route();
     });
 
@@ -4210,6 +4231,7 @@
 
   async function init() {
     try {
+      if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
       renderTabbar();
       setScreen({
         title: '鸡蛋送货助手',
