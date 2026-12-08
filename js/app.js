@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.6.1';
+  const APP_VERSION = '0.6.2';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -1649,7 +1649,7 @@
       return '<button type="button" class="picker-row" data-pick-customer="' + escAttr(customer.id) + '" data-customer-row data-search="' + escAttr(customerSearchText(customer)) + '">' +
         '<span class="avatar" style="' + areaStyle(area) + '">' + esc(initialOf(customer.name)) + '</span>' +
         '<span class="picker-main"><span class="picker-title">' + esc(customer.name) + '</span>' +
-        '<span class="picker-sub">' + esc([area.name, customer.industry, customer.phone, customer.wechatName ? '微信：' + customer.wechatName : '', C.isCash(customer) ? '￥' : ''].filter(Boolean).join(' · ')) + '</span></span>' +
+        '<span class="picker-sub">' + esc([area.name, customer.wechatName ? '微信：' + customer.wechatName : ''].filter(Boolean).join(' · ')) + '</span></span>' +
         '<span class="chev">' + icon('chev') + '</span></button>';
     }
 
@@ -1888,7 +1888,7 @@
       draftBanner +
       '<div class="card card-area" style="' + areaStyle(area) + '">' +
       '<div class="between"><div><div class="order-title">' + esc(customer.name) + wechatInline + (cash ? ' <span class="chip chip-outline">￥</span>' : '') + paperChip + '</div>' +
-      '<div class="order-sub">' + esc(area.name) + ' · ' + esc(customer.industry || '未填行业') + '</div></div>' +
+      '<div class="order-sub">' + esc(area.name) + '</div></div>' +
       '<button type="button" class="mini-btn" data-action="change-customer">换客户</button></div>' +
       '<div class="divider"></div>' +
       '<div class="small muted" style="line-height:1.7;">' +
@@ -3392,9 +3392,9 @@
       '</div></div>' +
       '<div class="card"><div class="card-title">装车和送货怎么用</div><div class="small" style="line-height:1.8;">' +
       '装车页默认是倒序：本趟第 1 站最后装，最后一站最先装。<br>' +
-      '装车卡会标“收现金”和“送货单”，装车前就能看到要不要收款、要不要带单。<br>' +
+      '装车卡只标“收现金”和“送货单”，不再重复显示待装状态；发车按钮只保留顶部一个。<br>' +
       '临时加单会排在本趟最后；点“调整顺序”用上移/下移改，装车顺序会自动反过来。<br>' +
-      '送货页按片区集中；点客户名看电话、地图、明细；勾选框确认送达；勾错了可以再点一下撤销，会先弹提示。<br>' +
+      '送货页按片区集中；点客户名看电话、地图、明细；勾选直接确认送达；取消勾选会先弹撤销提示。<br>' +
       '回收用 <strong>● 盘</strong> / <strong>▭ 箱+盘</strong> 图标提醒，只显示、不用勾。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">件数怎么算</div><div class="small" style="line-height:1.8;">' +
@@ -3500,6 +3500,7 @@
     const noteHtml = order.note
       ? '<span class="route-note">备注：' + esc(order.note) + '</span>'
       : '';
+    const flagHtml = routeFlagsHtml(order);
     const checkboxHtml = sorting
       ? ''
       : '<label class="load-toggle' + (delivered ? ' disabled' : '') + '">' +
@@ -3526,7 +3527,7 @@
       '<span class="route-title">' + esc(order.customerName || '未命名客户') + '</span>' +
       '<span class="route-sub">' + esc(area.name) + ' · ' + esc(order.summary || '查看明细') + '</span>' +
       noteHtml +
-      '<span class="status-row">' + routeFlagsHtml(order) + statusChips(order) + '</span>' +
+      (flagHtml ? '<span class="status-row">' + flagHtml + '</span>' : '') +
       '</button>' +
       '<div class="route-side">' +
       '<span class="route-pieces">' + numberText(order.totalPieces) + ' 件</span>' +
@@ -3624,8 +3625,7 @@
       tripTabsHtml(allOrders, tripNo) +
       toolbar +
       (orders.length ? summary + actionRow + sortingBanner + '<div class="section">' + cardsHtml + '</div>' +
-        dayTotal +
-        '<div class="mt-16"><button type="button" class="btn btn-primary btn-block btn-lg" data-action="depart">发车</button></div>' : emptyHtml);
+        dayTotal : emptyHtml);
 
     setScreen({
       title: '装车',
@@ -3936,15 +3936,6 @@
         const orderId = input.getAttribute('data-stop-deliver');
         const order = orders.find(function (o) { return o.id === orderId; });
         if (input.checked) {
-          const ok = await confirmDialog(
-            '确认送达 ' + (order ? order.customerName : '') + '？',
-            '请核对货和单据；确认后如果想改，可以再点一下撤销。',
-            { confirmText: '确认送达' }
-          );
-          if (!ok) {
-            input.checked = false;
-            return;
-          }
           await markOrderDelivered(orderId, tripNo, true);
         } else {
           const ok = await confirmDialog(
