@@ -424,6 +424,15 @@
     });
   }
 
+  function saveOrderLines(lines) {
+    return runTransaction(['orderLines'], 'readwrite', function (tx) {
+      const store = tx.objectStore('orderLines');
+      (lines || []).forEach(function (line) {
+        store.put(line);
+      });
+    });
+  }
+
   function saveOrderWithLines(order, lines) {
     return runTransaction(['orders', 'orderLines'], 'readwrite', async function (tx) {
       const orderStore = tx.objectStore('orders');
@@ -613,6 +622,17 @@
           (!Number.isFinite(Number(line.amount)) || Number(line.amount) < 0)) {
         return { ok: false, message: '订单明细的金额不是有效值', counts: null };
       }
+      if (line.pricingType !== undefined && line.pricingType !== 'weight' && line.pricingType !== 'fixed') {
+        return { ok: false, message: '订单明细的计价方式不是有效值', counts: null };
+      }
+      if (line.weights !== undefined) {
+        if (!Array.isArray(line.weights) || line.weights.some(function (weight) {
+          return weight !== null && weight !== undefined && weight !== '' &&
+            (!Number.isFinite(Number(weight)) || Number(weight) < 0);
+        })) {
+          return { ok: false, message: '订单明细的斤数不是有效值', counts: null };
+        }
+      }
       const lineKey = line.id;
       if (lineKeys.has(lineKey)) {
         return { ok: false, message: '订单明细里有重复的 id', counts: null };
@@ -712,6 +732,7 @@
     getTripOrderMeta: getTripOrderMeta,
     saveOrder: saveOrder,
     saveOrders: saveOrders,
+    saveOrderLines: saveOrderLines,
     saveOrderWithLines: saveOrderWithLines,
     deleteOrder: deleteOrder,
     getSetting: getSetting,
