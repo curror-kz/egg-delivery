@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.9.1';
+  const APP_VERSION = '0.9.2';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -3359,7 +3359,7 @@
     const tripCards = tripNos.map(function (no) {
       const item = stats[no] || { count: 0, boxes: 0, trays: 0 };
       const over = item.boxes > state.tricycleCapacity;
-      return '<div class="plan-trip' + (over ? ' over' : '') + '"><strong>' + esc(tripLabel(no)) + '</strong><span>' + item.count + ' 单 · ' + numberText(item.boxes) + ' 件箱 · ' + numberText(item.trays) + ' 盘</span>' +
+      return '<div class="plan-trip' + (over ? ' over' : '') + '"><strong>' + esc(tripLabel(no)) + '</strong><span>' + item.count + ' 单 · ' + numberText(item.boxes) + ' 件 · ' + numberText(item.trays) + ' 盘</span>' +
         (over ? '<span class="plan-warn">三轮车参考 ' + numberText(state.tricycleCapacity) + ' 件</span>' : '') + '</div>';
     }).join('');
 
@@ -3379,6 +3379,14 @@
       const areaOptions = tripNos.map(function (no) {
         return '<option value="' + no + '">' + esc(tripLabel(no)) + '</option>';
       }).join('');
+      const areaTotals = group.orders.reduce(function (sum, order) {
+        const count = counts.get(order.id) || { boxes: 0, trays: 0 };
+        sum.boxes += count.boxes;
+        sum.trays += count.trays;
+        return sum;
+      }, { boxes: 0, trays: 0 });
+      const areaSummary = group.orders.length + ' 单 · 共 ' + numberText(areaTotals.boxes) + ' 件' +
+        (areaTotals.trays > 0 ? ' · ' + numberText(areaTotals.trays) + ' 盘' : '');
       const rows = group.orders.slice().sort(function (a, b) {
         return C.tripNoOf(a) - C.tripNoOf(b) || (Number(a.seq) || 0) - (Number(b.seq) || 0);
       }).map(function (order) {
@@ -3387,10 +3395,10 @@
         const options = tripNos.map(function (no) {
           return '<option value="' + no + '"' + (no === C.tripNoOf(order) ? ' selected' : '') + '>' + esc(tripLabel(no)) + '</option>';
         }).join('');
-        return '<div class="plan-order"><div class="plan-order-main"><strong>' + esc(order.customerName || '未命名客户') + '</strong><span>' + numberText(count.boxes) + ' 件箱 · ' + numberText(count.trays) + ' 盘</span></div>' +
+        return '<div class="plan-order"><div class="plan-order-main"><strong>' + esc(order.customerName || '未命名客户') + '</strong><span>' + numberText(count.boxes) + ' 件 · ' + numberText(count.trays) + ' 盘</span></div>' +
           (locked ? '<span class="chip chip-orange">已锁定</span>' : '<select class="select plan-order-select" data-plan-order="' + escAttr(order.id) + '">' + options + '</select>') + '</div>';
       }).join('');
-      return '<div class="card mt-16"><div class="area-head"><span class="area-dot"></span><span class="area-name">' + esc(group.area.name) + '</span><span class="area-count">' + group.orders.length + ' 单</span>' +
+      return '<div class="card mt-16"><div class="area-head"><span class="area-dot"></span><span class="area-name">' + esc(group.area.name) + '</span><span class="area-count">' + areaSummary + '</span>' +
         '<select class="select plan-area-select" data-plan-area="' + escAttr(group.area.id) + '"><option value="">整片放入…</option>' + areaOptions + '</select></div>' + rows + '</div>';
     }).join('');
 
