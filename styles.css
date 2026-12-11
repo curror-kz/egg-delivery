@@ -70,12 +70,17 @@ h1, h2, h3, p { margin: 0; }
   max-width: 560px;
   margin: 0 auto;
   min-height: 100vh;
+  padding-top: var(--appbar-height, 56px);
 }
 
-/* 顶部栏 */
+/* 顶部栏：固定在屏幕顶部，类似冻结首行 */
 .appbar {
-  position: sticky;
+  position: fixed;
   top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 560px;
   z-index: 30;
   display: flex;
   align-items: center;
@@ -1581,3 +1586,20 @@ button.stop-main {
   font-size: 13px;
 }
 .plan-area-select { margin-left: auto; }
+
+/* 客户名后的微信名 */
+.name-wechat {
+  display: inline-block;
+  max-width: 100%;
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: baseline;
+  overflow-wrap: anywhere;
+}
+
+.mini-btn:disabled {
+  opacity: .42;
+  cursor: not-allowed;
+}
