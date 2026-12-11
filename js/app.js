@@ -4872,7 +4872,7 @@
     }, { boxes: 0, trays: 0 });
 
     let doneCard = '';
-    if (tripDone) {
+    if (tripDone && closed) {
       doneCard = '<div class="done-card">' +
         '<div class="done-mark">' + icon('check') + '</div>' +
         '<div><h2>' + (allDayDone ? '今天全部送完' : tripLabel(tripNo) + '全部送完') + '</h2>' +
@@ -4911,7 +4911,7 @@
       (paperCount ? '<div class="doc-card"><span class="label">▤ 送货单</span><span class="value">' + numberText(paperCount) + ' 张</span></div>' : '') +
       (canDeliver ? '<button type="button" class="btn btn-primary btn-block mt-12" id="end-delivery">结束送货</button>' : '') +
       (closed ? '<div class="end-link" id="reopen-delivery">恢复送货</div>' : '') +
-      (closed ? '' : doneCard) +
+      doneCard +
       notLockedHtml +
       batchStart +
       batchBar +
