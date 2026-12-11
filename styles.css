@@ -1603,3 +1603,43 @@ button.stop-main {
   opacity: .42;
   cursor: not-allowed;
 }
+
+/* 送货单总数 / 送货结束状态 */
+.doc-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid #fed7aa;
+  border-radius: 14px;
+  background: #fff;
+  font-size: 14px;
+}
+.doc-card .label { color: #9a3412; font-weight: 900; }
+.doc-card .value { color: #9a3412; font-weight: 900; }
+
+.status-done {
+  display: inline-block;
+  margin: 2px 0 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--success-50);
+  color: var(--success);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.end-link {
+  margin: 12px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.lock-banner.closed {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
