@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.10.0';
+  const APP_VERSION = '0.11.0';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -59,6 +59,7 @@
     products: [],
     industries: [],
     tripLocks: {},
+    tripClosed: {},
     unlockedTrip: null,
     tricycleCapacity: 20,
     cartCapacity: 4,
@@ -460,7 +461,8 @@
       DB.getSetting('industries', null),
       DB.getSetting('tripLocks', null),
       DB.getSetting('tricycleCapacity', 20),
-      DB.getSetting('cartCapacity', 4)
+      DB.getSetting('cartCapacity', 4),
+      DB.getSetting('tripClosed', null)
     ]);
     state.areas = results[0];
     state.customers = results[1];
@@ -473,6 +475,9 @@
       : {};
     state.tricycleCapacity = Math.max(1, Math.floor(Number(results[5]) || 20));
     state.cartCapacity = Math.max(1, Math.floor(Number(results[6]) || 4));
+    state.tripClosed = results[7] && typeof results[7] === 'object' && !Array.isArray(results[7])
+      ? results[7]
+      : {};
   }
 
   function tripLockKey(date, tripNo) {
@@ -481,6 +486,31 @@
 
   function tripLockInfo(date, tripNo) {
     return state.tripLocks[tripLockKey(date, tripNo)] || null;
+  }
+
+  function tripCloseKey(date, tripNo) {
+    return date + '|' + normalizeTripNo(tripNo, 1);
+  }
+
+  function tripCloseInfo(date, tripNo) {
+    return state.tripClosed[tripCloseKey(date, tripNo)] || null;
+  }
+
+  async function setTripClosed(date, tripNo, closed) {
+    const key = tripCloseKey(date, tripNo);
+    const next = Object.assign({}, state.tripClosed);
+    if (closed) next[key] = { closedAt: C.nowISO() };
+    else delete next[key];
+    await DB.setSetting('tripClosed', next);
+    state.tripClosed = next;
+  }
+
+  function paperNoteCount(orders) {
+    const seen = new Set();
+    (orders || []).forEach(function (order) {
+      if (order.needsPaperNote) seen.add(order.customerId || order.id);
+    });
+    return seen.size;
   }
 
   function tripLockTime(info) {
@@ -532,6 +562,10 @@
 
   function lockBannerHtml(date, tripNo, options) {
     const opts = options || {};
+    if (tripCloseInfo(date, tripNo)) {
+      return '<div class="lock-banner closed"><div class="lock-banner-main"><strong>本趟送货已结束</strong><span>要修改请到送货页点“恢复送货”</span></div>' +
+        '<div class="row" style="gap:8px;"><button type="button" class="btn btn-sm btn-secondary" data-nav="#/trip-sheet?trip=' + tripNo + '">本趟清单</button></div></div>';
+    }
     const info = tripLockInfo(date, tripNo);
     if (info) {
       return '<div class="lock-banner"><div class="lock-banner-main"><strong>本趟已发车 · 已锁定' + (tripLockTime(info) ? ' ' + tripLockTime(info) : '') + '</strong><span>订单、金额、重量、顺序已锁定</span></div>' +
@@ -703,7 +737,7 @@
         '<div class="trip-head">' +
         '<span class="trip-head-name">' + tripLabel(group.tripNo) + '</span>' +
         '<span class="trip-head-meta">' + group.orders.length + ' 单 · ' + numberText(group.pieces) + ' 件' + (group.amount ? ' · ' + money(group.amount) : '') + '</span>' +
-        '<span class="trip-head-done">已送 ' + group.delivered + ' 单</span>' +
+        '<span class="trip-head-done">已送 ' + group.delivered + ' 单' + (tripCloseInfo(state.selectedDate, group.tripNo) ? ' · 已结束' : '') + '</span>' +
         '</div>' + cards + '</div>';
     }).join('');
 
@@ -933,7 +967,7 @@
 
     setScreen({
       title: isEdit ? '编辑客户' : '新增客户',
-      subtitle: isEdit ? customer.name : '',
+      subtitle: '',
       tab: 'more',
       back: isEdit ? '#/customers/' + customer.id : '#/customers',
       noTabbar: true,
@@ -1183,7 +1217,7 @@
 
     setScreen({
       title: '客户详情',
-      subtitle: customer.name,
+      subtitle: '',
       tab: 'more',
       back: '#/customers',
       html: html
@@ -1316,7 +1350,7 @@
 
     setScreen({
       title: isEdit ? '编辑品种' : '新增品种',
-      subtitle: isEdit ? product.name : '',
+      subtitle: '',
       tab: 'more',
       back: '#/products',
       noTabbar: true,
@@ -2102,7 +2136,7 @@
 
     setScreen({
       title: editor.mode === 'edit' ? '编辑订单' : '新建订单',
-      subtitle: customer.name,
+      subtitle: '',
       tab: 'order',
       back: '#/today',
       noTabbar: true,
@@ -3419,24 +3453,43 @@
   function renderMore() {
     const activeCustomerCount = activeCustomers().length;
     const activeProductCount = activeProducts().length;
-    const rows = [
-      { iconName: 'users', title: '客户管理', sub: activeCustomerCount + ' 户在用', hash: '#/customers' },
-      { iconName: 'tag', title: '行业管理', sub: '新增 / 改名 / 删除客户行业', hash: '#/industries' },
-      { iconName: 'tag', title: '品种', sub: activeProductCount + ' 个品种在用', hash: '#/products' },
-      { iconName: 'map', title: '片区管理', sub: '片区颜色和默认趟次', hash: '#/areas' },
-      { iconName: 'truck', title: '片区路线', sub: '设置每个片区的客户送货顺序', hash: '#/area-route' },
-      { iconName: 'truck', title: '排趟', sub: '按区域或单户调整第几趟', hash: '#/plan' },
-      { iconName: 'chart', title: '统计', sub: '今天 / 本周 / 本月 / 自定义', hash: '#/stats' },
-      { iconName: 'cloud', title: '数据备份', sub: '导出 / 恢复 / 每周提醒', hash: '#/backup' },
-      { iconName: 'help', title: '使用说明', sub: '件数规则、总价填写、多单、备份', hash: '#/help' },
-      { iconName: 'settings', title: '设置', sub: '版本、数据量、清空测试数据', hash: '#/settings' }
+    const groups = [
+      {
+        title: '客户与商品',
+        rows: [
+          { iconName: 'users', title: '客户管理', sub: activeCustomerCount + ' 户在用', hash: '#/customers' },
+          { iconName: 'tag', title: '行业管理', sub: '新增 / 改名 / 删除客户行业', hash: '#/industries' },
+          { iconName: 'tag', title: '品种', sub: activeProductCount + ' 个品种在用', hash: '#/products' }
+        ]
+      },
+      {
+        title: '路线与配送',
+        rows: [
+          { iconName: 'map', title: '片区管理', sub: '片区颜色和默认趟次', hash: '#/areas' },
+          { iconName: 'truck', title: '片区路线', sub: '设置每个片区的客户送货顺序', hash: '#/area-route' },
+          { iconName: 'truck', title: '排趟', sub: '按区域或单户调整第几趟', hash: '#/plan' }
+        ]
+      },
+      {
+        title: '数据与设置',
+        rows: [
+          { iconName: 'chart', title: '统计', sub: '今天 / 本周 / 本月 / 自定义', hash: '#/stats' },
+          { iconName: 'cloud', title: '数据备份', sub: '导出 / 恢复 / 每周提醒', hash: '#/backup' },
+          { iconName: 'help', title: '使用说明', sub: '件数规则、总价填写、多单、备份', hash: '#/help' },
+          { iconName: 'settings', title: '设置', sub: '版本、数据量、清空测试数据', hash: '#/settings' }
+        ]
+      }
     ];
-    const html = '<div class="list-card" style="padding:0 14px;">' + rows.map(function (row) {
-      return '<button type="button" class="list-row" data-nav="' + row.hash + '">' +
-        '<span class="avatar" style="--area:#1e3a8a;--area-bg:#eff6ff;">' + icon(row.iconName) + '</span>' +
-        '<span class="main"><span class="title">' + esc(row.title) + '</span><span class="sub">' + esc(row.sub) + '</span></span>' +
-        '<span class="chev">' + icon('chev') + '</span></button>';
-    }).join('') + '</div>' +
+    const html = groups.map(function (group) {
+      return '<div class="section">' +
+        '<div class="section-head"><h2>' + esc(group.title) + '</h2></div>' +
+        '<div class="list-card" style="padding:0 14px;">' + group.rows.map(function (row) {
+          return '<button type="button" class="list-row" data-nav="' + row.hash + '">' +
+            '<span class="avatar" style="--area:#1e3a8a;--area-bg:#eff6ff;">' + icon(row.iconName) + '</span>' +
+            '<span class="main"><span class="title">' + esc(row.title) + '</span><span class="sub">' + esc(row.sub) + '</span></span>' +
+            '<span class="chev">' + icon('chev') + '</span></button>';
+        }).join('') + '</div></div>';
+    }).join('') +
       '<div class="small muted" style="text-align:center;padding:24px 0;">鸡蛋送货助手 v' + APP_VERSION + ' · 简化改版</div>';
 
     setScreen({
@@ -3459,9 +3512,11 @@
       toast('读取订单失败：' + errorText(err));
     }
     const counts = countsByOrder(lines);
-    const maxTrip = Math.max(1, C.maxTripNo(allOrders) + 1);
-    const tripNos = [];
-    for (let i = 1; i <= maxTrip; i += 1) tripNos.push(i);
+    const nextTrip = Math.max(1, C.maxTripNo(allOrders) + 1);
+    const tripNos = C.tripNumbersOf(allOrders).slice();
+    if (tripNos.indexOf(nextTrip) < 0) tripNos.push(nextTrip);
+    if (!tripNos.length) tripNos.push(1);
+    tripNos.sort(function (a, b) { return a - b; });
     const stats = {};
     tripNos.forEach(function (no) { stats[no] = { count: 0, boxes: 0, trays: 0 }; });
     allOrders.forEach(function (order) {
@@ -3898,7 +3953,9 @@
       try {
         await DB.clearBusinessData();
         await DB.setSetting('tripLocks', {});
+        await DB.setSetting('tripClosed', {});
         state.tripLocks = {};
+        state.tripClosed = {};
         state.unlockedTrip = null;
         clearDraft();
         await refreshBaseData();
@@ -3930,11 +3987,12 @@
       '</div></div>' +
       '<div class="card"><div class="card-title">装车和送货怎么用</div><div class="small" style="line-height:1.8;">' +
       '装车页默认是倒序：本趟第 1 站最后装，最后一站最先装。<br>' +
-      '装车卡只标“收现金”和“送货单”；顶部显示三轮车参考件数，超过只提醒；发车后锁定整趟。<br>' +
+      '装车卡只标“收现金”和“送货单”；顶部显示三轮车参考件数、散盘和送货单总数；发车后锁定整趟。<br>' +
       '临时加单会排在本趟最后；点“调整顺序”会自动显示送货顺序，改完点“完成调整”自动回装车顺序。<br>' +
       '发车后本趟锁定；要临时改点“解锁修改”，改完再点“发车”重新锁定；锁定后才能送货，锁定后可打开“本趟清单”截图给同事。<br>' +
       '送货页按片区集中；点客户名看电话、地图、明细；勾选直接确认送达；取消勾选会先弹撤销提示；送达后整单文字划线。<br>' +
       '可以点“批量确认送达”，一次勾多户一起确认；选中超过板车参考件数只提醒。<br>' +
+      '送完点“结束送货”；结束后不能再勾送达，但仍然可以补收款，也有小字“恢复送货”可纠错。<br>' +
       '回收用 <strong>● 盘</strong> / <strong>▭ 箱+盘</strong> 图标提醒，只显示、不用勾。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">路线和排趟</div><div class="small" style="line-height:1.8;">' +
@@ -4352,7 +4410,8 @@
     });
 
     const mode = state.routeMode === 'delivery' ? 'delivery' : 'load';
-    const locked = !!tripLockInfo(date, tripNo);
+    const closed = !!tripCloseInfo(date, tripNo);
+    const locked = !!tripLockInfo(date, tripNo) || closed;
     if (locked) state.routeSorting = false;
     const sorting = !!state.routeSorting && mode === 'delivery' && !locked;
     const manual = C.tripIsManual(orders);
@@ -4387,6 +4446,7 @@
       '</div>';
 
     const tripCounts = countsForLines(lines);
+    const paperCount = paperNoteCount(orders);
     const overTricycle = tripCounts.boxes > state.tricycleCapacity;
     const summary =
       '<div class="summary-grid cols-2">' +
@@ -4394,7 +4454,7 @@
       '<div class="summary-card' + (unloadedPieces > 0 ? ' unloaded' : '') + '"><div class="summary-value">' + numberText(unloadedPieces) + '</div><div class="summary-label">未装</div></div>' +
       '</div>' +
       '<div class="small muted mt-8">本趟 ' + orders.length + ' 单' + (totalAmount ? ' · 总金额 ' + money(totalAmount) : '') + ' · 已送 ' + deliveredCount + ' 单</div>' +
-      '<div class="small muted mt-4">三轮车 ' + numberText(tripCounts.boxes) + ' / ' + numberText(state.tricycleCapacity) + ' 件 · 散盘 ' + numberText(tripCounts.trays) + ' 盘</div>' +
+      '<div class="small muted mt-4">三轮车 ' + numberText(tripCounts.boxes) + ' / ' + numberText(state.tricycleCapacity) + ' 件 · 散盘 ' + numberText(tripCounts.trays) + ' 盘' + (paperCount ? ' · 送货单 ' + numberText(paperCount) + ' 张' : '') + '</div>' +
       (overTricycle ? '<div class="banner mt-8"><div class="banner-main"><strong>三轮车约 ' + numberText(state.tricycleCapacity) + ' 件，当前 ' + numberText(tripCounts.boxes) + ' 件</strong>散盘另算，注意摆放。</div></div>' : '');
 
     const actionRow = !orders.length
@@ -4696,7 +4756,7 @@
 
   /* ---------------- 送货 ---------------- */
 
-  function stopRowHtml(order, area, ordinal, batch, selected, canDeliver) {
+  function stopRowHtml(order, area, ordinal, batch, selected, canDeliver, closed, canPay) {
     const recycle = C.recycleDisplay(order.recycle);
     const cash = C.isCash(order);
     const received = C.receivedAmountOf(order);
@@ -4712,13 +4772,15 @@
     const tags = [];
     if (order.needsPaperNote) tags.push('<span class="chip chip-orange">送货单</span>');
     if (ordinal) tags.push('<span class="chip chip-outline">第 ' + ordinal + ' 单</span>');
-    const checkHtml = batch
-      ? (order.delivered
-        ? '<input type="checkbox" checked disabled aria-label="已送达">'
-        : '<input type="checkbox" data-batch-select="' + escAttr(order.id) + '"' + (selected && selected[order.id] ? ' checked' : '') + (!canDeliver ? ' disabled' : '') + ' aria-label="选中这一户">')
-      : '<input type="checkbox" data-stop-deliver="' + escAttr(order.id) + '" ' + (order.delivered ? 'checked' : '') + (!canDeliver ? ' disabled' : '') + ' aria-label="确认送达">';
+    const checkHtml = closed
+      ? ''
+      : (batch
+        ? (order.delivered
+          ? '<input type="checkbox" checked disabled aria-label="已送达">'
+          : '<input type="checkbox" data-batch-select="' + escAttr(order.id) + '"' + (selected && selected[order.id] ? ' checked' : '') + (!canDeliver ? ' disabled' : '') + ' aria-label="选中这一户">')
+        : '<input type="checkbox" data-stop-deliver="' + escAttr(order.id) + '" ' + (order.delivered ? 'checked' : '') + (!canDeliver ? ' disabled' : '') + ' aria-label="确认送达">');
     return '<div class="stop-row' + (order.delivered ? ' is-done' : '') + (batch ? ' batch-mode' : '') + '" data-stop-id="' + escAttr(order.id) + '" style="' + areaStyle(area) + '">' +
-      '<label class="stop-check">' + checkHtml + '</label>' +
+      (closed ? '' : '<label class="stop-check">' + checkHtml + '</label>') +
       '<button type="button" class="stop-main" data-nav="#/delivery/' + escAttr(order.id) + '">' +
       '<span class="stop-title"><span class="stop-name">' + nameWithWechat(order.customerName, orderWechat(order)) + '</span>' + tags.join('') + '</span>' +
       '<span class="stop-sub">' + esc(area.name) + ' · ' + esc(order.summary || '') + '</span>' +
@@ -4726,12 +4788,12 @@
       '</button>' +
       '<span class="stop-actions">' +
       (recycle ? '<span class="recycle-mark" title="' + esc(recycle.label) + '">' + esc(recycle.symbol) + '</span>' : '') +
-      (cash ? '<button type="button" class="mini-btn pay-btn" data-stop-collect="' + escAttr(order.id) + '" ' + (order.paymentDone || !canDeliver ? 'disabled' : '') + '>￥</button>' : '') +
+      (cash ? '<button type="button" class="mini-btn pay-btn" data-stop-collect="' + escAttr(order.id) + '" ' + (order.paymentDone || !canPay ? 'disabled' : '') + '>￥</button>' : '') +
       '</span>' +
       '</div>';
   }
 
-  function deliveryRowsHtml(route, allOrders, batch, selected, canDeliver) {
+  function deliveryRowsHtml(route, allOrders, batch, selected, canDeliver, closed, canPay) {
     const counts = {};
     route.forEach(function (order) {
       counts[order.areaId] = (counts[order.areaId] || 0) + 1;
@@ -4747,7 +4809,7 @@
           '</div>';
         lastAreaId = order.areaId;
       }
-      html += stopRowHtml(order, area, orderOrdinalFor(order, allOrders), batch, selected, canDeliver);
+      html += stopRowHtml(order, area, orderOrdinalFor(order, allOrders), batch, selected, canDeliver, closed, canPay);
     });
     if (lastAreaId !== null) html += '</div>';
     return html;
@@ -4772,8 +4834,11 @@
 
     const tripNo = resolveTrip(allOrders, opts.trip, true);
     state.selectedTrip = tripNo;
-    const locked = !!tripLockInfo(date, tripNo);
-    if (!locked) {
+    const closed = !!tripCloseInfo(date, tripNo);
+    const locked = !!tripLockInfo(date, tripNo) || closed;
+    const canDeliver = locked && !closed;
+    const canPay = locked;
+    if (!canDeliver) {
       state.deliveryBatch = false;
       state.deliverySelected = {};
     }
@@ -4786,7 +4851,7 @@
       if (state.deliverySelected[id] && pendingIds.has(id)) selected[id] = true;
     });
     state.deliverySelected = selected;
-    const batch = !!state.deliveryBatch && route.some(function (order) { return !order.delivered; });
+    const batch = !!state.deliveryBatch && canDeliver && route.some(function (order) { return !order.delivered; });
     const totalPieces = C.round2(C.sumBy(orders, function (o) { return o.totalPieces; }));
     const deliveredCount = route.filter(function (o) { return o.delivered; }).length;
     const pendingCount = route.length - deliveredCount;
@@ -4798,6 +4863,7 @@
     const dayTrips = C.tripNumbersOf(allOrders);
     const dayPieces = C.round2(C.sumBy(allOrders, function (o) { return o.totalPieces; }));
     const selectedOrders = orders.filter(function (order) { return selected[order.id] && !order.delivered; });
+    const paperCount = paperNoteCount(orders);
     const selectedCounts = selectedOrders.reduce(function (sum, order) {
       const count = loadCounts.get(order.id) || { boxes: 0, trays: 0 };
       sum.boxes += count.boxes;
@@ -4819,7 +4885,7 @@
       ? '<div class="batch-bar"><div><strong>批量确认送达</strong><div class="small muted" id="batch-summary">已选 ' + selectedOrders.length + ' 户 · ' + numberText(selectedCounts.boxes) + ' 件箱 · ' + numberText(selectedCounts.trays) + ' 盘</div><div class="small" id="batch-warning">' + (selectedCounts.boxes > state.cartCapacity ? '板车约 ' + numberText(state.cartCapacity) + ' 件，当前选中 ' + numberText(selectedCounts.boxes) + ' 件，建议分 2 批。' : '') + '</div></div>' +
         '<div class="row" style="gap:8px;"><button type="button" class="btn btn-sm btn-secondary" id="batch-cancel">取消</button><button type="button" class="btn btn-sm btn-primary" id="batch-confirm"' + (selectedOrders.length ? '' : ' disabled') + '>确认送达</button></div></div>'
       : '';
-    const batchStart = (locked && !batch && pendingCount > 0)
+    const batchStart = (canDeliver && !batch && pendingCount > 0)
       ? '<div class="row mt-12"><button type="button" class="btn btn-secondary btn-block" id="batch-start">批量确认送达</button></div>'
       : '';
     const showUnlockedBanner = state.unlockedTrip && state.unlockedTrip.date === date && state.unlockedTrip.trip === tripNo;
@@ -4827,13 +4893,13 @@
       ? '<div class="banner mt-12"><div class="banner-main"><strong>本趟还没完成装车</strong>先回装车页点“发车”；完成前不能勾送达或收款。</div></div>'
       : '';
     const listHtml = orders.length
-      ? '<div class="section">' + deliveryRowsHtml(route, allOrders, batch, selected, locked) + '</div>'
+      ? '<div class="section">' + deliveryRowsHtml(route, allOrders, batch, selected, canDeliver, closed, canPay) + '</div>'
       : '<div class="empty"><div class="empty-icon">' + icon('pin') + '</div><h3>这天还没有订单</h3><p>先录单，再送货。</p><button type="button" class="btn btn-primary mt-16" data-nav="#/order/new?date=' + encodeURIComponent(date) + '">新建订单</button></div>';
 
     const html =
       dateBarHtml('delivery-date', date) +
       tripTabsHtml(allOrders, tripNo) +
-      lockBannerHtml(date, tripNo) +
+      (closed ? '<div class="status-done">已结束</div>' : '') +
       '<div class="summary-grid">' +
       '<div class="summary-card"><div class="summary-value">' + route.length + '</div><div class="summary-label">本趟站点</div></div>' +
       '<div class="summary-card' + (deliveredCount > 0 ? ' loaded' : '') + '"><div class="summary-value">' + deliveredCount + '</div><div class="summary-label">已送达</div></div>' +
@@ -4842,7 +4908,10 @@
       (cashOrders.length
         ? '<div class="pay-card"><div class="pay-row"><span class="label">现场收现金</span><span class="value">待收 ' + money(cashDue) + ' · 已收 ' + money(cashReceived) + '</span></div></div>'
         : '') +
-      doneCard +
+      (paperCount ? '<div class="doc-card"><span class="label">▤ 送货单</span><span class="value">' + numberText(paperCount) + ' 张</span></div>' : '') +
+      (canDeliver ? '<button type="button" class="btn btn-primary btn-block mt-12" id="end-delivery">结束送货</button>' : '') +
+      (closed ? '<div class="end-link" id="reopen-delivery">恢复送货</div>' : '') +
+      (closed ? '' : doneCard) +
       notLockedHtml +
       batchStart +
       batchBar +
@@ -4880,6 +4949,51 @@
         if (ok) await renderDeliveryList({ trip: tripNo });
       });
     });
+
+    const endDeliveryBtn = document.getElementById('end-delivery');
+    if (endDeliveryBtn) {
+      endDeliveryBtn.addEventListener('click', async function () {
+        const parts = [];
+        if (pendingCount > 0) parts.push('还有 ' + pendingCount + ' 单未送达');
+        if (cashDue > 0) parts.push('现金待收 ' + money(cashDue));
+        const ok = await confirmDialog(
+          '结束送货？',
+          (parts.length ? parts.join('，') + '。' : '本趟已经全部送达。') +
+          '结束后不能再勾送达，但仍然可以补收款。',
+          { confirmText: '结束送货', danger: true }
+        );
+        if (!ok) return;
+        try {
+          await setTripClosed(date, tripNo, true);
+          state.unlockedTrip = null;
+          state.deliveryBatch = false;
+          state.deliverySelected = {};
+          await renderDeliveryList({ trip: tripNo, scrollY: window.scrollY });
+          toast('已结束送货', 1600);
+        } catch (err) {
+          toast('结束失败：' + errorText(err));
+        }
+      });
+    }
+
+    const reopenDelivery = document.getElementById('reopen-delivery');
+    if (reopenDelivery) {
+      reopenDelivery.addEventListener('click', async function () {
+        const ok = await confirmDialog(
+          '恢复送货？',
+          '恢复后可以重新勾选送达；改完再点“结束送货”。',
+          { confirmText: '恢复送货' }
+        );
+        if (!ok) return;
+        try {
+          await setTripClosed(date, tripNo, false);
+          await renderDeliveryList({ trip: tripNo, scrollY: window.scrollY });
+          toast('已恢复送货', 1600);
+        } catch (err) {
+          toast('恢复失败：' + errorText(err));
+        }
+      });
+    }
 
     const batchStartBtn = document.getElementById('batch-start');
     if (batchStartBtn) {
@@ -4941,7 +5055,7 @@
     const batchConfirm = document.getElementById('batch-confirm');
     if (batchConfirm) {
       batchConfirm.addEventListener('click', async function () {
-        if (!locked) {
+        if (!canDeliver) {
           toast('先回装车页完成装车并发车');
           return;
         }
@@ -4986,7 +5100,7 @@
       input.addEventListener('change', async function () {
         const orderId = input.getAttribute('data-stop-deliver');
         const order = orders.find(function (o) { return o.id === orderId; });
-        if (!locked) {
+        if (!canDeliver) {
           input.checked = !input.checked;
           toast('先回装车页完成装车并发车');
           return;
@@ -5120,7 +5234,7 @@
 
     setScreen({
       title: '订单详情',
-      subtitle: current.customerName || '',
+      subtitle: '',
       tab: 'delivery',
       back: '#/delivery?trip=' + tripNo,
       noTabbar: true,
