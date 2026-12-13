@@ -1643,3 +1643,63 @@ button.stop-main {
   border-color: #bbf7d0;
   background: #f0fdf4;
 }
+
+/* 装车卡完整品种与斤数 */
+.route-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 7px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.route-line {
+  display: block;
+  padding: 5px 0;
+  border-top: 1px dashed var(--line);
+}
+.route-line-title {
+  display: block;
+  color: var(--text);
+  font-weight: 800;
+}
+.route-line-weights {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.route-line-fixed {
+  display: block;
+  margin-top: 2px;
+  color: var(--warning);
+  font-weight: 700;
+}
+
+.stop-lines {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.trip-sheet-area-tag {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.trip-sheet-weights {
+  margin: 2px 0 0 14px;
+  color: var(--gray-600);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.text-alert {
+  color: #b91c1c;
+  font-weight: 900;
+}
