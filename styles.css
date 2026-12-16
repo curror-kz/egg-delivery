@@ -1188,12 +1188,16 @@ button.stop-main {
 }
 .stop-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 
-.stop-row.is-done .stop-main,
-.stop-row.is-done .stop-main * {
+.stop-row.is-done .stop-main .stop-title-left,
+.stop-row.is-done .stop-main .stop-title-left *,
+.stop-row.is-done .stop-main .stop-lines,
+.stop-row.is-done .stop-main .stop-lines *,
+.stop-row.is-done .stop-main .stop-meta {
   text-decoration: line-through;
   text-decoration-thickness: 2px;
   text-decoration-color: var(--muted);
 }
+.stop-row.is-done .stop-qty { opacity: .65; }
 .stop-meta { margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--text); }
 .stop-actions { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .recycle-mark {
@@ -1780,3 +1784,93 @@ button.stop-main {
 .stats-daily-date { flex: none; color: var(--muted); font-weight: 700; }
 .stats-daily-values { flex: 1; text-align: right; }
 .stats-daily-orders { flex: none; width: 38px; text-align: right; color: var(--muted); }
+
+
+/* 送货行：件数靠右、去掉重复片区、品种带斤数 */
+.stop-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.stop-title-left {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.stop-qty {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--primary-50);
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+.stop-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.stop-line {
+  display: block;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.stop-line strong {
+  color: var(--text);
+  font-weight: 800;
+}
+.stop-line-fixed {
+  color: var(--warning);
+  font-weight: 700;
+}
+
+.detail-weights {
+  margin: -4px 0 8px 0;
+  padding-left: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* 装车页：本趟散盘汇总 */
+.tray-summary {
+  margin-top: 12px;
+  padding: 12px 14px;
+}
+.tray-summary-head {
+  padding-bottom: 6px;
+  font-size: 14px;
+  font-weight: 900;
+}
+.tray-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.tray-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+}
+.tray-group-head span {
+  color: var(--primary);
+  font-weight: 900;
+  white-space: nowrap;
+}
+.tray-customers {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
