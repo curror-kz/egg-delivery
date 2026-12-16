@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.13.0';
+  const APP_VERSION = '0.14.0';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -1860,6 +1860,35 @@
         delete line.__key;
       });
       return group;
+    });
+  }
+
+  function traySummaryGroups(route, linesByOrder) {
+    const map = new Map();
+    (route || []).forEach(function (order) {
+      (linesByOrder.get(order.id) || []).forEach(function (line) {
+        if (C.normalizeUnit(line.unit) !== '盘') return;
+        const key = line.productId || ('name:' + String(line.productName || ''));
+        if (!map.has(key)) map.set(key, { key: key, name: line.productName || '散盘', total: 0, customers: new Map() });
+        const group = map.get(key);
+        const qty = Number(line.qty) || 0;
+        group.total += qty;
+        const customerKey = order.customerId || order.id;
+        if (!group.customers.has(customerKey)) group.customers.set(customerKey, { name: order.customerName || '未命名客户', qty: 0 });
+        group.customers.get(customerKey).qty += qty;
+      });
+    });
+    return Array.from(map.values()).map(function (group) {
+      return {
+        name: group.name,
+        total: C.round2(group.total),
+        customers: Array.from(group.customers.values()).map(function (customer) {
+          return { name: customer.name, qty: C.round2(customer.qty) };
+        })
+      };
+    }).sort(function (a, b) {
+      if (b.total !== a.total) return b.total - a.total;
+      return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
     });
   }
 
@@ -4346,12 +4375,12 @@
       '</div></div>' +
       '<div class="card"><div class="card-title">装车和送货怎么用</div><div class="small" style="line-height:1.8;">' +
       '装车页默认是倒序：本趟第 1 站最后装，最后一站最先装。<br>' +
-      '装车卡显示全部品种和每件斤数；散盘品种称重只填一个总重（例如 3 盘共 10 斤）；顶部显示三轮车参考件数、散盘和送货单总数；发车后锁定整趟。<br>' +
+      '装车卡显示全部品种和每件斤数；散盘品种称重只填一个总重（例如 3 盘共 10 斤）；顶部显示三轮车参考件数、散盘和送货单总数，并默认展开本趟散盘汇总（按品种 + 客户）；上完最后一户在下面点发车；发车后锁定整趟。<br>' +
       '临时加单会排在本趟最后；点“调整顺序”会自动显示送货顺序，改完点“完成调整”自动回装车顺序。<br>' +
       '发车后本趟锁定；要改订单/斤数点“解锁修改”；现金金额发车后、结束后都可以直接补录，不用解锁；锁定后可打开“本趟清单”，点 copy 复制文字给同事。<br>' +
-      '送货页按片区集中；点客户名看电话、地图、明细；勾选直接确认送达；取消勾选会先弹撤销提示；送达后整单文字划线。<br>' +
-      '可以点“批量确认送达”，一次勾多户一起确认；选中超过板车参考件数只提醒。<br>' +
-      '送完点“结束送货”；结束后不能再勾送达，但仍然可以补收款，也有小字“恢复送货”可纠错。<br>' +
+      '送货页按片区集中，片区标题显示单数、件数和散盘；订单行显示全部品种、斤数和右上方件数；点客户名看电话、地图、明细；勾选直接确认送达；取消勾选会先弹撤销提示；送达后整单文字划线。<br>' +
+      '整趟送完忘记勾，列表最下面、结束送货上面有“剩余 N 户全部确认送达”，确认后一次全部标记。<br>' +
+      '送完在列表最下面点“结束送货”；结束后不能再勾送达，但仍然可以补收款，也有小字“恢复送货”可纠错。<br>' +
       '回收用 <strong>● 盘</strong> / <strong>▭ 箱+盘</strong> 图标提醒，只显示、不用勾。' +
       '</div></div>' +
       '<div class="card"><div class="card-title">路线和排趟</div><div class="small" style="line-height:1.8;">' +
@@ -4858,16 +4887,25 @@
       '<div class="small muted mt-8">本趟 ' + orders.length + ' 单' + (totalAmount ? ' · 总金额 ' + money(totalAmount) : '') + ' · 已送 ' + deliveredCount + ' 单</div>' +
       '<div class="small muted mt-4">三轮车 ' + numberText(tripCounts.boxes) + ' / ' + numberText(state.tricycleCapacity) + ' 件 · 散盘 ' + numberText(tripCounts.trays) + ' 盘' + (paperCount ? ' · 送货单 ' + numberText(paperCount) + ' 张' : '') + '</div>' +
       (overTricycle ? '<div class="banner mt-8"><div class="banner-main"><strong>三轮车约 ' + numberText(state.tricycleCapacity) + ' 件，当前 ' + numberText(tripCounts.boxes) + ' 件</strong>散盘另算，注意摆放。</div></div>' : '');
+    const trayGroups = orders.length ? traySummaryGroups(orders, linesByOrder) : [];
+    const trayTotal = C.round2(C.sumBy(trayGroups, function (group) { return group.total; }));
+    const trayCard = trayGroups.length
+      ? '<div class="card tray-summary"><div class="tray-summary-head"><strong>本趟散盘 · 共 ' + numberText(trayTotal) + ' 盘</strong></div>' +
+        trayGroups.map(function (group) {
+          return '<div class="tray-group"><div class="tray-group-head"><strong>' + esc(group.name) + '</strong><span>' + numberText(group.total) + ' 盘</span></div>' +
+            '<div class="tray-customers">' + group.customers.map(function (customer) {
+              return esc(customer.name) + ' ' + numberText(customer.qty) + ' 盘';
+            }).join(' · ') + '</div></div>';
+        }).join('') + '</div>'
+      : '';
 
-    const actionRow = !orders.length
+    const sortRow = (!orders.length || locked)
       ? ''
-      : (locked
-        ? ''
-        : '<div class="row mt-12" style="gap:8px;">' +
-          '<button type="button" class="btn btn-secondary" style="flex:1;" data-action="toggle-sort">' + (sorting ? '完成调整' : '调整顺序') + '</button>' +
-          '<button type="button" class="btn btn-primary" style="flex:1;" data-action="depart">发车</button>' +
-          '</div>' +
-          (sorting && manual ? '<button type="button" class="btn btn-secondary btn-block mt-8" data-action="reset-area-order">恢复片区顺序</button>' : ''));
+      : '<div class="row mt-12"><button type="button" class="btn btn-secondary btn-block" data-action="toggle-sort">' + (sorting ? '完成调整' : '调整顺序') + '</button></div>' +
+        (sorting && manual ? '<button type="button" class="btn btn-secondary btn-block mt-8" data-action="reset-area-order">恢复片区顺序</button>' : '');
+    const departRow = (!orders.length || locked)
+      ? ''
+      : '<div class="mt-12"><button type="button" class="btn btn-primary btn-block btn-lg" data-action="depart">发车</button></div>';
 
     const sortingBanner = sorting
       ? '<div class="banner blue mt-12"><div class="banner-main"><strong>正在调整本趟送货顺序</strong>点每单的“上移 / 下移”，可以在本趟内自由移动。装车顺序会自动反过来。</div></div>'
@@ -4888,7 +4926,7 @@
       tripTabsHtml(allOrders, tripNo) +
       lockBannerHtml(date, tripNo) +
       toolbar +
-      (orders.length ? summary + actionRow + sortingBanner + '<div class="section">' + cardsHtml + '</div>' +
+      (orders.length ? summary + trayCard + sortRow + sortingBanner + '<div class="section">' + cardsHtml + '</div>' + departRow +
         dayTotal : emptyHtml);
 
     setScreen({
@@ -5175,6 +5213,15 @@
     const stopLines = (orderLines && orderLines.length)
       ? orderLines.map(lineQtyText).join(' · ')
       : (order.summary || '');
+    const stopLinesHtml = orderLines && orderLines.length
+      ? orderLines.map(function (line) {
+        const weights = lineWeightText(line);
+        return '<span class="stop-line"><strong>' + esc(lineQtyText(line)) + '</strong>：' +
+          (weights ? esc(weights) : '<span class="stop-line-fixed">一口价</span>') + '</span>';
+      }).join('')
+      : '<span class="stop-line">' + esc(stopLines) + '</span>';
+    const titleLeft = '<span class="stop-title-left"><span class="stop-name">' +
+      nameWithWechat(order.customerName, orderWechat(order)) + '</span>' + tags.join('') + '</span>';
     const checkHtml = closed
       ? ''
       : (batch
@@ -5185,10 +5232,9 @@
     return '<div class="stop-row' + (order.delivered ? ' is-done' : '') + (batch ? ' batch-mode' : '') + '" data-stop-id="' + escAttr(order.id) + '" style="' + areaStyle(area) + '">' +
       (closed ? '' : '<label class="stop-check">' + checkHtml + '</label>') +
       '<button type="button" class="stop-main" data-nav="#/delivery/' + escAttr(order.id) + '">' +
-      '<span class="stop-title"><span class="stop-name">' + nameWithWechat(order.customerName, orderWechat(order)) + '</span>' + tags.join('') + '</span>' +
-      '<span class="stop-sub">' + esc(area.name) + '</span>' +
-      '<span class="stop-lines">' + esc(stopLines) + '</span>' +
-      '<span class="stop-meta">' + numberText(order.totalPieces) + ' 件' + (payHtml ? ' · ' + payHtml : '') + '</span>' +
+      '<span class="stop-title">' + titleLeft + '<span class="stop-qty">' + numberText(order.totalPieces) + ' 件</span></span>' +
+      '<span class="stop-lines">' + stopLinesHtml + '</span>' +
+      (payHtml ? '<span class="stop-meta">' + payHtml + '</span>' : '') +
       '</button>' +
       '<span class="stop-actions">' +
       (recycle ? '<span class="recycle-mark" title="' + esc(recycle.label) + '">' + esc(recycle.symbol) + '</span>' : '') +
@@ -5200,7 +5246,13 @@
   function deliveryRowsHtml(route, allOrders, batch, selected, canDeliver, closed, canPay, linesByOrder) {
     const counts = {};
     route.forEach(function (order) {
-      counts[order.areaId] = (counts[order.areaId] || 0) + 1;
+      if (!counts[order.areaId]) counts[order.areaId] = { orders: 0, pieces: 0, trays: 0 };
+      const item = counts[order.areaId];
+      item.orders += 1;
+      item.pieces += Number(order.totalPieces) || 0;
+      (linesByOrder.get(order.id) || []).forEach(function (line) {
+        if (C.normalizeUnit(line.unit) === '盘') item.trays += Number(line.qty) || 0;
+      });
     });
     let html = '';
     let lastAreaId = null;
@@ -5208,7 +5260,8 @@
       const area = areaById(order.areaId) || fallbackArea();
       if (order.areaId !== lastAreaId) {
         if (lastAreaId !== null) html += '</div>';
-        html += '<div class="delivery-area"><div class="area-head"><span class="area-dot"></span><span class="area-name">' + esc(area.name) + '</span><span class="area-count">' + (counts[order.areaId] || 0) + ' 单</span>' +
+        const areaCount = counts[order.areaId] || { orders: 0, pieces: 0, trays: 0 };
+        html += '<div class="delivery-area"><div class="area-head"><span class="area-dot"></span><span class="area-name">' + esc(area.name) + '</span><span class="area-count">' + areaCount.orders + ' 单 · ' + numberText(areaCount.pieces) + ' 件 · 散盘 ' + numberText(areaCount.trays) + ' 盘</span>' +
           (batch ? '<button type="button" class="mini-btn" data-batch-area="' + escAttr(order.areaId) + '">全选本片</button>' : '') +
           '</div>';
         lastAreaId = order.areaId;
@@ -5260,7 +5313,7 @@
       if (state.deliverySelected[id] && pendingIds.has(id)) selected[id] = true;
     });
     state.deliverySelected = selected;
-    const batch = !!state.deliveryBatch && canDeliver && route.some(function (order) { return !order.delivered; });
+    const batch = false;
     const totalPieces = C.round2(C.sumBy(orders, function (o) { return o.totalPieces; }));
     const deliveredCount = route.filter(function (o) { return o.delivered; }).length;
     const pendingCount = route.length - deliveredCount;
@@ -5294,9 +5347,7 @@
       ? '<div class="batch-bar"><div><strong>批量确认送达</strong><div class="small muted" id="batch-summary">已选 ' + selectedOrders.length + ' 户 · ' + numberText(selectedCounts.boxes) + ' 件箱 · ' + numberText(selectedCounts.trays) + ' 盘</div><div class="small" id="batch-warning">' + (selectedCounts.boxes > state.cartCapacity ? '板车约 ' + numberText(state.cartCapacity) + ' 件，当前选中 ' + numberText(selectedCounts.boxes) + ' 件，建议分 2 批。' : '') + '</div></div>' +
         '<div class="row" style="gap:8px;"><button type="button" class="btn btn-sm btn-secondary" id="batch-cancel">取消</button><button type="button" class="btn btn-sm btn-primary" id="batch-confirm"' + (selectedOrders.length ? '' : ' disabled') + '>确认送达</button></div></div>'
       : '';
-    const batchStart = (canDeliver && !batch && pendingCount > 0)
-      ? '<div class="row mt-12"><button type="button" class="btn btn-secondary btn-block" id="batch-start">批量确认送达</button></div>'
-      : '';
+    const batchStart = '';
     const showUnlockedBanner = state.unlockedTrip && state.unlockedTrip.date === date && state.unlockedTrip.trip === tripNo;
     const notLockedHtml = (!locked && !showUnlockedBanner)
       ? '<div class="banner mt-12"><div class="banner-main"><strong>本趟还没完成装车</strong>先回装车页点“发车”；完成前不能勾送达或收款。</div></div>'
@@ -5318,13 +5369,12 @@
         ? '<div class="pay-card"><div class="pay-row"><span class="label">现场收现金</span><span class="value">' + (cashDue > 0 ? '<strong class="text-alert">待收 ' + money(cashDue) + '</strong>' : '待收 ' + money(cashDue)) + ' · 已收 ' + money(cashReceived) + '</span></div></div>'
         : '') +
       (paperCount ? '<div class="doc-card"><span class="label">▤ 送货单</span><span class="value">' + numberText(paperCount) + ' 张</span></div>' : '') +
-      (canDeliver ? '<button type="button" class="btn btn-primary btn-block mt-12" id="end-delivery">结束送货</button>' : '') +
       (closed ? '<div class="end-link" id="reopen-delivery">恢复送货</div>' : '') +
       doneCard +
       notLockedHtml +
-      batchStart +
-      batchBar +
-      listHtml;
+      listHtml +
+      (canDeliver && pendingCount > 0 ? '<button type="button" class="btn btn-secondary btn-block mt-12" id="confirm-all-pending">剩余 ' + pendingCount + ' 户全部确认送达</button>' : '') +
+      (canDeliver ? '<button type="button" class="btn btn-primary btn-block mt-12" id="end-delivery">结束送货</button>' : '');
 
     setScreen({
       title: '送货',
@@ -5358,6 +5408,44 @@
         if (ok) await renderDeliveryList({ trip: tripNo });
       });
     });
+
+    const confirmAllBtn = document.getElementById('confirm-all-pending');
+    if (confirmAllBtn) {
+      confirmAllBtn.addEventListener('click', async function () {
+        if (!canDeliver) return;
+        const pending = orders.filter(function (order) { return !order.delivered; });
+        if (!pending.length) return;
+        const names = pending.map(function (order) { return order.customerName || '未命名客户'; }).join('、');
+        const ok = await confirmDialog(
+          '全部确认送达？',
+          '',
+          {
+            confirmText: '全部确认送达',
+            messageHtml: '将剩余的 <strong>' + pending.length + ' 户</strong>标记为已送达：<br>' + esc(names) +
+              '<br><span class="small muted">确认后仍可逐户取消勾选。</span>'
+          }
+        );
+        if (!ok) return;
+        try {
+          const now = C.nowISO();
+          const updates = [];
+          for (const order of pending) {
+            const fresh = await DB.getOrder(order.id);
+            if (fresh && !fresh.delivered) {
+              fresh.delivered = true;
+              fresh.loaded = true;
+              fresh.updatedAt = now;
+              updates.push(fresh);
+            }
+          }
+          if (updates.length) await DB.saveOrders(updates);
+          await renderDeliveryList({ trip: tripNo, scrollY: window.scrollY });
+          toast('已确认 ' + updates.length + ' 户送达', 1600);
+        } catch (err) {
+          toast('确认失败：' + errorText(err));
+        }
+      });
+    }
 
     const endDeliveryBtn = document.getElementById('end-delivery');
     if (endDeliveryBtn) {
@@ -5545,10 +5633,12 @@
     const rows = sorted.map(function (line) {
       const qtyText = C.formatQty(line.qty, line.unit);
       const trayHint = line.unit === '盘' ? '<span class="tiny muted"> · 计 1 件</span>' : '';
+      const weightsText = line.pricingType === 'weight' ? lineWeightText(line) : '一口价';
       return '<div class="detail-line">' +
         '<span class="detail-name">' + esc(line.productName) + '</span>' +
         '<span class="detail-qty">' + esc(qtyText) + trayHint + '</span>' +
-        '</div>';
+        '</div>' +
+        '<div class="detail-weights">' + esc(weightsText) + '</div>';
     }).join('');
     return (rows || '<div class="small muted">没有明细</div>') +
       '<div class="detail-total"><span>合计</span><span>' + numberText(order.totalPieces) + ' 件</span></div>';
