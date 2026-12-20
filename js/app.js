@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.15.0';
+  const APP_VERSION = '0.15.1';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -4678,10 +4678,11 @@
       const sheet = openModal(
         '<div class="modal-head"><h2>称重 · ' + esc(order.customerName || '') + '</h2><button type="button" class="icon-btn" data-modal-close aria-label="关闭">' + icon('close') + '</button></div>' +
         '<div class="weigh-nextbar"><span class="count" id="weigh-progress">已填 0 / ' + totalWeighCount + ' 件</span><button type="button" class="btn btn-sm btn-primary" id="weigh-next">下一件 ↓</button></div>' +
-        groupsHtml +
+        '<div class="weigh-scroll">' + groupsHtml + '</div>' +
         '<div class="row mt-16" style="gap:8px;"><button type="button" class="btn btn-secondary" style="flex:1;" id="weigh-cancel">取消</button><button type="button" class="btn btn-primary" style="flex:1;" id="weigh-save">保存称重</button></div>',
         { focus: false }
       );
+      sheet.classList.add('weigh-sheet');
       const updateSummary = function () {
         const allInputs = Array.from(sheet.querySelectorAll('[data-weigh-line]'));
         allInputs.forEach(function (input) {
