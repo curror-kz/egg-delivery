@@ -1874,3 +1874,64 @@ button.stop-main {
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
+
+.trip-sheet-head2 {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+.trip-sheet-no {
+  color: var(--primary);
+  font-weight: 900;
+  margin-right: 3px;
+}
+
+/* 发车前检查确认框 */
+.check-intro {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.check-list {
+  margin-top: 12px;
+  padding: 2px 0;
+  border-top: 1px solid var(--line);
+}
+.check-line {
+  padding: 8px 0;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.5;
+  border-bottom: 1px dashed var(--line);
+}
+.check-line:last-child { border-bottom: 0; }
+.check-blue { color: #2563eb; }
+.check-orange { color: #c2410c; }
+.check-red { color: #b91c1c; }
+
+/* 称重：顶部固定下一件栏 */
+.weigh-nextbar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 -16px 10px;
+  padding: 9px 16px;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+}
+.weigh-nextbar .count {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--muted);
+}
+.weigh-nextbar .btn {
+  min-height: 34px;
+  padding: 5px 12px;
+}
