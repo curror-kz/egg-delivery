@@ -1914,9 +1914,7 @@ button.stop-main {
 
 /* 称重：顶部固定下一件栏 */
 .weigh-nextbar {
-  position: sticky;
-  top: 0;
-  z-index: 3;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1935,3 +1933,21 @@ button.stop-main {
   min-height: 34px;
   padding: 5px 12px;
 }
+
+
+/* 称重弹窗：标题/下一件/底部按钮固定，只让斤数列表滚动 */
+.modal-sheet.weigh-sheet {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.weigh-sheet .modal-head { flex: none; }
+.weigh-sheet .weigh-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 0 -16px;
+  padding: 0 16px 4px;
+}
+.weigh-sheet > .row.mt-16 { flex: none; }
