@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.14.0';
+  const APP_VERSION = '0.15.0';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -128,6 +128,19 @@
 
   function tripLabel(tripNo) {
     return '第 ' + C.tripNoOf({ tripNo: tripNo }) + ' 趟';
+  }
+
+  function chineseNumber(n) {
+    const value = Math.max(1, Math.floor(Number(n) || 1));
+    const digits = '零一二三四五六七八九';
+    if (value <= 10) return value === 10 ? '十' : digits[value];
+    if (value < 20) return '十' + (value % 10 ? digits[value % 10] : '');
+    if (value < 100) return digits[Math.floor(value / 10)] + '十' + (value % 10 ? digits[value % 10] : '');
+    return String(value);
+  }
+
+  function tripLabelCN(tripNo) {
+    return '第' + chineseNumber(C.tripNoOf({ tripNo: tripNo })) + '趟';
   }
 
   function areaDefaultTrip(area) {
@@ -4375,9 +4388,9 @@
       '</div></div>' +
       '<div class="card"><div class="card-title">装车和送货怎么用</div><div class="small" style="line-height:1.8;">' +
       '装车页默认是倒序：本趟第 1 站最后装，最后一站最先装。<br>' +
-      '装车卡显示全部品种和每件斤数；散盘品种称重只填一个总重（例如 3 盘共 10 斤）；顶部显示三轮车参考件数、散盘和送货单总数，并默认展开本趟散盘汇总（按品种 + 客户）；上完最后一户在下面点发车；发车后锁定整趟。<br>' +
+      '装车卡显示全部品种和每件斤数；散盘品种称重只填一个总重（例如 3 盘共 10 斤）；称重弹窗顶部有“下一件”按钮；顶部显示三轮车参考件数、散盘和送货单总数，并默认展开本趟散盘汇总（按品种 + 客户）；上完最后一户在下面点发车。<br>' +
       '临时加单会排在本趟最后；点“调整顺序”会自动显示送货顺序，改完点“完成调整”自动回装车顺序。<br>' +
-      '发车后本趟锁定；要改订单/斤数点“解锁修改”；现金金额发车后、结束后都可以直接补录，不用解锁；锁定后可打开“本趟清单”，点 copy 复制文字给同事。<br>' +
+      '点发车会弹出“发车前检查”（未称重蓝色、未填金额橙色、板车暗红），确认后本趟默认全部已装车并锁定，直接进入本趟清单；要改订单/斤数点“解锁修改”；现金金额发车后、结束后都可以直接补录，不用解锁；本趟清单有户数/件数/整件/散盘汇总和客户编号，点 copy 复制文字给同事。<br>' +
       '送货页按片区集中，片区标题显示单数、件数和散盘；订单行显示全部品种、斤数和右上方件数；点客户名看电话、地图、明细；勾选直接确认送达；取消勾选会先弹撤销提示；送达后整单文字划线。<br>' +
       '整趟送完忘记勾，列表最下面、结束送货上面有“剩余 N 户全部确认送达”，确认后一次全部标记。<br>' +
       '送完在列表最下面点“结束送货”；结束后不能再勾送达，但仍然可以补收款，也有小字“恢复送货”可纠错。<br>' +
@@ -4659,10 +4672,15 @@
         }
         return '<div class="weigh-group" data-weigh-group="' + escAttr(line.id) + '"' + (isTray ? ' data-weigh-tray="1"' : '') + '><div class="weigh-title">' + esc(line.productName) + ' · ' + numberText(qty) + ' ' + esc(line.unit) + (isTray ? ' · 总重' : '') + '</div><div class="weigh-grid">' + inputs.join('') + '</div><div class="small muted mt-8" data-weigh-line-summary></div></div>';
       }).join('');
+      const totalWeighCount = weighed.reduce(function (sum, line) {
+        return sum + weightCountForLine(line.qty, line.unit);
+      }, 0);
       const sheet = openModal(
         '<div class="modal-head"><h2>称重 · ' + esc(order.customerName || '') + '</h2><button type="button" class="icon-btn" data-modal-close aria-label="关闭">' + icon('close') + '</button></div>' +
+        '<div class="weigh-nextbar"><span class="count" id="weigh-progress">已填 0 / ' + totalWeighCount + ' 件</span><button type="button" class="btn btn-sm btn-primary" id="weigh-next">下一件 ↓</button></div>' +
         groupsHtml +
-        '<div class="row mt-16" style="gap:8px;"><button type="button" class="btn btn-secondary" style="flex:1;" id="weigh-cancel">取消</button><button type="button" class="btn btn-primary" style="flex:1;" id="weigh-save">保存称重</button></div>'
+        '<div class="row mt-16" style="gap:8px;"><button type="button" class="btn btn-secondary" style="flex:1;" id="weigh-cancel">取消</button><button type="button" class="btn btn-primary" style="flex:1;" id="weigh-save">保存称重</button></div>',
+        { focus: false }
       );
       const updateSummary = function () {
         const allInputs = Array.from(sheet.querySelectorAll('[data-weigh-line]'));
@@ -4680,10 +4698,51 @@
           }
         });
       };
-      sheet.querySelectorAll('.weigh-input').forEach(function (input) {
-        input.addEventListener('input', updateSummary);
+      const weighInputs = Array.from(sheet.querySelectorAll('.weigh-input'));
+      const nextBtn = sheet.querySelector('#weigh-next');
+      const progress = sheet.querySelector('#weigh-progress');
+      let activeIndex = 0;
+      const updateProgress = function () {
+        const filled = weighInputs.filter(function (input) { return input.value.trim() !== '' && Number(input.value) > 0; }).length;
+        if (progress) progress.textContent = '已填 ' + filled + ' / ' + weighInputs.length + ' 件';
+        if (nextBtn) nextBtn.textContent = activeIndex >= weighInputs.length - 1 ? '保存称重' : '下一件 ↓';
+      };
+      const focusWeighInput = function (index) {
+        const input = weighInputs[index];
+        if (!input) return;
+        activeIndex = index;
+        input.focus();
+        input.select();
+        input.scrollIntoView({ block: 'center' });
+        updateProgress();
+      };
+      const goNextWeigh = function () {
+        if (activeIndex >= weighInputs.length - 1) {
+          const saveBtn = sheet.querySelector('#weigh-save');
+          if (saveBtn) saveBtn.click();
+          return;
+        }
+        focusWeighInput(activeIndex + 1);
+      };
+      weighInputs.forEach(function (input, index) {
+        input.addEventListener('input', function () { updateSummary(); updateProgress(); });
+        input.addEventListener('focus', function () { activeIndex = index; updateProgress(); });
+        input.addEventListener('keydown', function (event) {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            goNextWeigh();
+          }
+        });
       });
+      if (nextBtn) nextBtn.addEventListener('click', goNextWeigh);
+      const firstEmpty = weighInputs.findIndex(function (input) { return input.value.trim() === ''; });
+      activeIndex = firstEmpty >= 0 ? firstEmpty : 0;
       updateSummary();
+      updateProgress();
+      if (weighInputs[activeIndex]) {
+        weighInputs[activeIndex].focus();
+        weighInputs[activeIndex].scrollIntoView({ block: 'center' });
+      }
       sheet.querySelector('#weigh-cancel').addEventListener('click', closeModal);
       sheet.querySelector('[data-modal-close]').addEventListener('click', closeModal);
       sheet.querySelector('#weigh-save').addEventListener('click', async function () {
@@ -4750,8 +4809,12 @@
       linesByOrder.get(line.orderId).push(line);
     });
     const groups = groupCustomerLines(route, linesByOrder);
+    const tripPieces = C.round2(C.sumBy(orders, function (order) { return order.totalPieces; }));
+    const tripParts = summarizeLines(lines, tripPieces);
+    const headText = C.formatDateCN(date) + ' · ' + tripLabelCN(tripNo) + ' · 共' + groups.length + '户 · 装车 ' + numberText(tripPieces) + ' 件';
+    const subText = '（整件 ' + numberText(tripParts.boxes) + ' 件 · 散盘 ' + numberText(tripParts.trays) + ' 盘）';
     const textBlocks = [];
-    const body = groups.map(function (group) {
+    const body = groups.map(function (group, index) {
       const order = group.order;
       const area = areaById(order.areaId) || fallbackArea();
       const wechat = orderWechat(order);
@@ -4770,12 +4833,12 @@
           ? qtyText + '：' + lineWeightText(line)
           : qtyText + '（一口价）';
       });
-      textBlocks.push(headerText + '\n' + textLines.join('\n'));
-      return '<div class="trip-sheet-customer"><div class="trip-sheet-name">' + nameWithWechat(order.customerName, wechat) +
+      textBlocks.push((index + 1) + '. ' + headerText + '\n' + textLines.join('\n'));
+      return '<div class="trip-sheet-customer"><div class="trip-sheet-name"><span class="trip-sheet-no">' + (index + 1) + '.</span> ' + nameWithWechat(order.customerName, wechat) +
         ' <span class="trip-sheet-area-tag">' + esc(area.name) + '</span></div>' + items + '</div>';
     }).join('');
     const sheetText = groups.length
-      ? C.formatDateCN(date) + ' · ' + tripLabel(tripNo) + '\n\n' + textBlocks.join('\n\n')
+      ? headText + '\n' + subText + '\n\n' + textBlocks.join('\n\n')
       : '';
     setScreen({
       title: '本趟清单',
@@ -4785,7 +4848,7 @@
       noTabbar: true,
       actions: groups.length ? '<button type="button" class="btn btn-sm btn-primary" id="copy-sheet">copy</button>' : '',
       html: route.length
-        ? '<div class="trip-sheet"><div class="trip-sheet-head">' + C.formatDateCN(date) + ' · ' + esc(tripLabel(tripNo)) + '</div>' + body + '</div>'
+        ? '<div class="trip-sheet"><div class="trip-sheet-head">' + esc(headText) + '<span class="trip-sheet-head2">' + esc(subText) + '</span></div>' + body + '</div>'
         : '<div class="empty"><div class="empty-icon">' + icon('box') + '</div><h3>本趟还没有订单</h3></div>'
     });
     const copyButton = document.getElementById('copy-sheet');
@@ -5066,42 +5129,56 @@
   }
 
   async function departRoute(unloadedPieces, tripNo) {
-    if (unloadedPieces > 0) {
-      const ok = await confirmDialog(
-        '本趟还没装完',
-        tripLabel(tripNo) + '还有 ' + numberText(unloadedPieces) + ' 件没勾“已装”。确定现在发车吗？',
-        { confirmText: '仍然发车', danger: true }
-      );
-      if (!ok) return;
+    const date = C.isDateString(state.selectedDate) ? state.selectedDate : C.todayLocal();
+    const trip = normalizeTripNo(tripNo, 1);
+    let orders = [];
+    try {
+      orders = (await DB.getOrdersByDate(date)).filter(function (order) { return C.tripNoOf(order) === trip; });
+    } catch (err) {
+      orders = [];
     }
-    const incomplete = await tripIncomplete(tripNo);
-    if (incomplete.weightOrders || incomplete.amountOrders) {
-      const parts = [];
-      if (incomplete.weightOrders) parts.push(incomplete.weightOrders + ' 单还没称完');
-      if (incomplete.amountOrders) parts.push(incomplete.amountOrders + ' 单现金金额还没填');
-      const ok = await confirmDialog(
-        '还有未完成项',
-        parts.join('，') + '。现在仍然发车吗？',
-        { confirmText: '仍然发车', danger: true }
-      );
-      if (!ok) return;
-    }
+    const customerCount = new Set(orders.map(function (order) { return order.customerId || order.id; })).size;
+    const incomplete = await tripIncomplete(trip);
     let boardTrolley = true;
     try {
       boardTrolley = (await DB.getSetting('boardTrolleyReminder', true)) !== false;
     } catch (err) { /* 读取失败默认提醒 */ }
+    const checkLines = [];
+    if (incomplete.weightOrders) {
+      checkLines.push('<div class="check-line check-blue">· ' + incomplete.weightOrders + ' 单还没称完</div>');
+    }
+    if (incomplete.amountOrders) {
+      checkLines.push('<div class="check-line check-orange">· ' + incomplete.amountOrders + ' 单现金金额还没填</div>');
+    }
     if (boardTrolley) {
+      checkLines.push('<div class="check-line check-red">· 请确认<span class="text-alert">板车</span>在车上</div>');
+    }
+    if (checkLines.length) {
       const ok = await confirmDialog(
-        '带板车了吗？',
+        '发车前检查',
         '',
-        { confirmText: '已带，发车', messageHtml: '发车前确认一下<strong class="text-alert">板车</strong>在车上，避免到点再回来拿。' }
+        {
+          confirmText: '确认发车',
+          cancelText: '返回检查',
+          messageHtml: '<div class="check-intro">本趟 ' + customerCount + ' 户会默认按已装车处理。</div>' +
+            '<div class="check-list">' + checkLines.join('') + '</div>'
+        }
       );
       if (!ok) return;
     }
-    state.selectedTrip = normalizeTripNo(tripNo, 1);
-    await setTripLocked(state.selectedDate, state.selectedTrip, true);
-    state.unlockedTrip = null;
-    navigate('#/delivery?trip=' + state.selectedTrip);
+    try {
+      const now = C.nowISO();
+      const updates = orders.map(function (order) {
+        return Object.assign({}, order, { loaded: true, updatedAt: now });
+      });
+      if (updates.length) await DB.saveOrders(updates);
+      state.selectedTrip = trip;
+      await setTripLocked(date, state.selectedTrip, true);
+      state.unlockedTrip = null;
+      navigate('#/trip-sheet?trip=' + state.selectedTrip);
+    } catch (err) {
+      toast('发车失败：' + errorText(err));
+    }
   }
 
   async function setOrderLoaded(orderId, loaded) {
