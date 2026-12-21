@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.16.0';
+  const APP_VERSION = '0.16.1';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -5335,13 +5335,18 @@
   function deliveryRowsHtml(route, allOrders, batch, selected, canDeliver, closed, canPay, linesByOrder) {
     const counts = {};
     route.forEach(function (order) {
-      if (!counts[order.areaId]) counts[order.areaId] = { orders: 0, pieces: 0, trays: 0 };
+      if (!counts[order.areaId]) counts[order.areaId] = { orders: 0, boxes: 0, trays: 0 };
       const item = counts[order.areaId];
       item.orders += 1;
-      item.pieces += Number(order.totalPieces) || 0;
-      (linesByOrder.get(order.id) || []).forEach(function (line) {
-        if (C.normalizeUnit(line.unit) === '盘') item.trays += Number(line.qty) || 0;
-      });
+      const orderLines = linesByOrder.get(order.id) || [];
+      if (orderLines.length) {
+        orderLines.forEach(function (line) {
+          if (C.normalizeUnit(line.unit) === '盘') item.trays += Number(line.qty) || 0;
+          else item.boxes += Number(line.qty) || 0;
+        });
+      } else {
+        item.boxes += Number(order.totalPieces) || 0;
+      }
     });
     let html = '';
     let lastAreaId = null;
@@ -5349,8 +5354,8 @@
       const area = areaById(order.areaId) || fallbackArea();
       if (order.areaId !== lastAreaId) {
         if (lastAreaId !== null) html += '</div>';
-        const areaCount = counts[order.areaId] || { orders: 0, pieces: 0, trays: 0 };
-        html += '<div class="delivery-area"><div class="area-head"><span class="area-dot"></span><span class="area-name">' + esc(area.name) + '</span><span class="area-count">' + areaCount.orders + ' 单 · 整件 ' + numberText(areaCount.pieces) + ' 件 · 散盘 ' + numberText(areaCount.trays) + ' 盘</span>' +
+        const areaCount = counts[order.areaId] || { orders: 0, boxes: 0, trays: 0 };
+        html += '<div class="delivery-area"><div class="area-head"><span class="area-dot"></span><span class="area-name">' + esc(area.name) + '</span><span class="area-count">' + areaCount.orders + ' 单 · 整件 ' + numberText(areaCount.boxes) + ' 件 · 散盘 ' + numberText(areaCount.trays) + ' 盘</span>' +
           (batch ? '<button type="button" class="mini-btn" data-batch-area="' + escAttr(order.areaId) + '">全选本片</button>' : '') +
           '</div>';
         lastAreaId = order.areaId;
