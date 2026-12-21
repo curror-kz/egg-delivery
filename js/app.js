@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.15.1';
+  const APP_VERSION = '0.16.0';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -1188,6 +1188,12 @@
 
   /* ---------------- 客户详情 ---------------- */
 
+  function lineFilledWeightText(line) {
+    if (line.pricingType !== 'weight') return '';
+    const values = normalizeWeights(line.weights, line.qty, line.unit).filter(function (value) { return value !== null; });
+    return values.length ? values.map(function (value) { return formatWeight(value) + ' 斤'; }).join(' · ') : '';
+  }
+
   async function renderCustomerHistory(customerId) {
     const token = ++state.renderToken;
     const customer = customerById(customerId);
@@ -1231,13 +1237,20 @@
       const rows = entry[1].map(function (order) {
         const area = areaById(order.areaId) || fallbackArea();
         const orderLines = linesByOrder.get(order.id) || [];
-        const lineText = orderLines.length
-          ? orderLines.map(lineQtyText).join(' · ')
-          : (order.summary || '');
+        const linesHtml = orderLines.length
+          ? orderLines.map(function (line) {
+            const qtyText = lineQtyText(line);
+            if (line.pricingType === 'weight') {
+              const weightText = lineFilledWeightText(line);
+              return '<div class="history-line">' + esc(qtyText) + (weightText ? '：' + esc(weightText) : '') + '</div>';
+            }
+            return '<div class="history-line">' + esc(qtyText) + '（一口价）</div>';
+          }).join('')
+          : '<div class="history-line">' + esc(order.summary || '没有明细') + '</div>';
         return '<div class="history-row">' +
           '<div class="history-top"><span class="history-date">' + esc(C.formatDateCN(order.deliveryDate)) + ' · ' + esc(tripLabel(C.tripNoOf(order))) + ' · ' + esc(area.name) + '</span>' +
           '<strong>' + numberText(order.totalPieces) + ' 件</strong></div>' +
-          '<div class="history-lines">' + esc(lineText || '没有明细') + '</div>' +
+          '<div class="history-lines">' + linesHtml + '</div>' +
           (C.orderHasAmount(order) ? '<div class="history-amount">现金 ' + money(order.totalAmount) + '</div>' : '') +
           '</div>';
       }).join('');
@@ -1285,7 +1298,7 @@
 
     const usualHtml = (customer.usualItems || []).map(function (item) {
       const product = productById(item.productId);
-      return '<span class="chip chip-outline">' + esc(product ? product.name : '已删除品种') + ' ' + C.formatQty(item.qty, item.unit) + '</span>';
+      return '<span class="chip chip-outline">' + esc(product ? product.name : '已删除品种') + '</span>';
     }).join('');
 
     const recentOrders = orders.slice(0, 10).map(function (order) {
@@ -2303,7 +2316,7 @@
     const usualHtml = usual.length
       ? usual.map(function (item) {
         return '<button type="button" class="btn btn-secondary btn-sm" data-usual-index="' + item.index + '">' +
-          esc(item.product.name) + ' ' + C.formatQty(item.qty, item.unit) +
+          esc(item.product.name) +
           '</button>';
       }).join('')
       : '<span class="small muted">还没有常订品种。录完这单可以点“存为常订”。</span>';
@@ -4390,7 +4403,7 @@
       '装车页默认是倒序：本趟第 1 站最后装，最后一站最先装。<br>' +
       '装车卡显示全部品种和每件斤数；散盘品种称重只填一个总重（例如 3 盘共 10 斤）；称重弹窗顶部有“下一件”按钮；顶部显示三轮车参考件数、散盘和送货单总数，并默认展开本趟散盘汇总（按品种 + 客户）；上完最后一户在下面点发车。<br>' +
       '临时加单会排在本趟最后；点“调整顺序”会自动显示送货顺序，改完点“完成调整”自动回装车顺序。<br>' +
-      '点发车会弹出“发车前检查”（未称重蓝色、未填金额橙色、板车暗红），确认后本趟默认全部已装车并锁定，直接进入本趟清单；要改订单/斤数点“解锁修改”；现金金额发车后、结束后都可以直接补录，不用解锁；本趟清单有户数/件数/整件/散盘汇总和客户编号，点 copy 复制文字给同事。<br>' +
+      '点发车会弹出“发车前检查”（未称重蓝色、未填金额橙色、板车暗红），确认后本趟默认全部已装车并锁定，直接进入本趟清单；要改订单/斤数点“解锁修改”；现金金额发车后、结束后都可以直接补录，不用解锁；本趟清单有户数/装车件数汇总和客户编号，点 copy 复制文字给同事。<br>' +
       '送货页按片区集中，片区标题显示单数、件数和散盘；订单行显示全部品种、斤数和右上方件数；点客户名看电话、地图、明细；勾选直接确认送达；取消勾选会先弹撤销提示；送达后整单文字划线。<br>' +
       '整趟送完忘记勾，列表最下面、结束送货上面有“剩余 N 户全部确认送达”，确认后一次全部标记。<br>' +
       '送完在列表最下面点“结束送货”；结束后不能再勾送达，但仍然可以补收款，也有小字“恢复送货”可纠错。<br>' +
@@ -4811,9 +4824,7 @@
     });
     const groups = groupCustomerLines(route, linesByOrder);
     const tripPieces = C.round2(C.sumBy(orders, function (order) { return order.totalPieces; }));
-    const tripParts = summarizeLines(lines, tripPieces);
     const headText = C.formatDateCN(date) + ' · ' + tripLabelCN(tripNo) + ' · 共' + groups.length + '户 · 装车 ' + numberText(tripPieces) + ' 件';
-    const subText = '（整件 ' + numberText(tripParts.boxes) + ' 件 · 散盘 ' + numberText(tripParts.trays) + ' 盘）';
     const textBlocks = [];
     const body = groups.map(function (group, index) {
       const order = group.order;
@@ -4839,7 +4850,7 @@
         ' <span class="trip-sheet-area-tag">' + esc(area.name) + '</span></div>' + items + '</div>';
     }).join('');
     const sheetText = groups.length
-      ? headText + '\n' + subText + '\n\n' + textBlocks.join('\n\n')
+      ? headText + '\n\n' + textBlocks.join('\n\n')
       : '';
     setScreen({
       title: '本趟清单',
@@ -4849,7 +4860,7 @@
       noTabbar: true,
       actions: groups.length ? '<button type="button" class="btn btn-sm btn-primary" id="copy-sheet">copy</button>' : '',
       html: route.length
-        ? '<div class="trip-sheet"><div class="trip-sheet-head">' + esc(headText) + '<span class="trip-sheet-head2">' + esc(subText) + '</span></div>' + body + '</div>'
+        ? '<div class="trip-sheet"><div class="trip-sheet-head">' + esc(headText) + '</div>' + body + '</div>'
         : '<div class="empty"><div class="empty-icon">' + icon('box') + '</div><h3>本趟还没有订单</h3></div>'
     });
     const copyButton = document.getElementById('copy-sheet');
@@ -5339,7 +5350,7 @@
       if (order.areaId !== lastAreaId) {
         if (lastAreaId !== null) html += '</div>';
         const areaCount = counts[order.areaId] || { orders: 0, pieces: 0, trays: 0 };
-        html += '<div class="delivery-area"><div class="area-head"><span class="area-dot"></span><span class="area-name">' + esc(area.name) + '</span><span class="area-count">' + areaCount.orders + ' 单 · ' + numberText(areaCount.pieces) + ' 件 · 散盘 ' + numberText(areaCount.trays) + ' 盘</span>' +
+        html += '<div class="delivery-area"><div class="area-head"><span class="area-dot"></span><span class="area-name">' + esc(area.name) + '</span><span class="area-count">' + areaCount.orders + ' 单 · 整件 ' + numberText(areaCount.pieces) + ' 件 · 散盘 ' + numberText(areaCount.trays) + ' 盘</span>' +
           (batch ? '<button type="button" class="mini-btn" data-batch-area="' + escAttr(order.areaId) + '">全选本片</button>' : '') +
           '</div>';
         lastAreaId = order.areaId;
