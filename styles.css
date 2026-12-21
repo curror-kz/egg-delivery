@@ -1951,3 +1951,7 @@ button.stop-main {
   padding: 0 16px 4px;
 }
 .weigh-sheet > .row.mt-16 { flex: none; }
+
+/* 历史订单：每个品种单独一行，带单件斤数 */
+.history-line { line-height: 1.65; }
+.history-line + .history-line { margin-top: 1px; }
