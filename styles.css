@@ -1955,3 +1955,75 @@ button.stop-main {
 /* 历史订单：每个品种单独一行，带单件斤数 */
 .history-line { line-height: 1.65; }
 .history-line + .history-line { margin-top: 1px; }
+
+/* 装车页顶部：盐蛋/皮蛋、散盘、送货单三块汇总 */
+.load-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.load-summary-card {
+  padding: 8px 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  border-radius: 13px;
+}
+.load-summary-card.salt { --accent: #0f766e; }
+.load-summary-card.tray { --accent: #2563eb; }
+.load-summary-card.doc { --accent: #c2410c; }
+.load-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1.4;
+}
+.load-card-head span { white-space: nowrap; }
+.load-prod-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+  font-size: 13px;
+}
+.load-prod-row strong { color: var(--text); font-weight: 900; }
+.load-prod-row > span { color: var(--accent); font-weight: 900; white-space: nowrap; }
+.load-cust-line {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.load-cust-line .sep { color: #cbd5e1; padding: 0 5px; }
+.load-cust-text { color: var(--muted); font-size: 12px; font-weight: 600; }
+.load-cust-link {
+  display: inline;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.55;
+  text-align: left;
+}
+.load-cust-link .ar {
+  margin-left: 2px;
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 900;
+}
+.load-summary-card.doc .load-cust-line {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
