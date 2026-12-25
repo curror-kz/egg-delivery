@@ -4,7 +4,7 @@
 
   const C = window.Core;
   const DB = window.DB;
-  const APP_VERSION = '0.16.1';
+  const APP_VERSION = '0.17.0';
   const DRAFT_KEY = 'egg_draft_v3';
   const RECENT_KEY = 'egg_recent_customers_v1';
 
@@ -1889,13 +1889,20 @@
     });
   }
 
-  function traySummaryGroups(route, linesByOrder) {
+  function isSaltEggName(name) {
+    const text = String(name || '');
+    return text.indexOf('盐蛋') >= 0 || text.indexOf('皮蛋') >= 0;
+  }
+
+  function saltEggSummaryGroups(route, linesByOrder) {
     const map = new Map();
     (route || []).forEach(function (order) {
       (linesByOrder.get(order.id) || []).forEach(function (line) {
-        if (C.normalizeUnit(line.unit) !== '盘') return;
+        if (!isSaltEggName(line.productName)) return;
         const key = line.productId || ('name:' + String(line.productName || ''));
-        if (!map.has(key)) map.set(key, { key: key, name: line.productName || '散盘', total: 0, customers: new Map() });
+        if (!map.has(key)) {
+          map.set(key, { key: key, name: line.productName || '', unit: C.normalizeUnit(line.unit), total: 0, customers: new Map() });
+        }
         const group = map.get(key);
         const qty = Number(line.qty) || 0;
         group.total += qty;
@@ -1907,6 +1914,7 @@
     return Array.from(map.values()).map(function (group) {
       return {
         name: group.name,
+        unit: group.unit,
         total: C.round2(group.total),
         customers: Array.from(group.customers.values()).map(function (customer) {
           return { name: customer.name, qty: C.round2(customer.qty) };
@@ -1916,6 +1924,51 @@
       if (b.total !== a.total) return b.total - a.total;
       return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
     });
+  }
+
+  function traySummaryGroups(route, linesByOrder) {
+    const map = new Map();
+    (route || []).forEach(function (order) {
+      (linesByOrder.get(order.id) || []).forEach(function (line) {
+        if (C.normalizeUnit(line.unit) !== '盘') return;
+        if (isSaltEggName(line.productName)) return;
+        const key = line.productId || ('name:' + String(line.productName || ''));
+        if (!map.has(key)) map.set(key, { key: key, name: line.productName || '散盘', total: 0, customers: new Map() });
+        const group = map.get(key);
+        const qty = Number(line.qty) || 0;
+        group.total += qty;
+        const customerKey = order.customerId || order.id;
+        if (!group.customers.has(customerKey)) {
+          group.customers.set(customerKey, { name: order.customerName || '未命名客户', qty: 0, orderId: order.id, lineId: line.id });
+        }
+        group.customers.get(customerKey).qty += qty;
+      });
+    });
+    return Array.from(map.values()).map(function (group) {
+      return {
+        name: group.name,
+        total: C.round2(group.total),
+        customers: Array.from(group.customers.values()).map(function (customer) {
+          return { name: customer.name, qty: C.round2(customer.qty), orderId: customer.orderId, lineId: customer.lineId };
+        })
+      };
+    }).sort(function (a, b) {
+      if (b.total !== a.total) return b.total - a.total;
+      return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+    });
+  }
+
+  function paperNoteCustomers(orders) {
+    const seen = new Set();
+    const names = [];
+    (orders || []).forEach(function (order) {
+      if (!order.needsPaperNote) return;
+      const key = order.customerId || order.id;
+      if (seen.has(key)) return;
+      seen.add(key);
+      names.push(order.customerName || '未命名客户');
+    });
+    return names;
   }
 
   function makeLine(product, qty) {
@@ -3926,14 +3979,15 @@
       toast('读取订单失败：' + errorText(err));
     }
     const counts = countsByOrder(lines);
+    const planOrders = allOrders.filter(function (order) { return !order.delivered; });
     const nextTrip = Math.max(1, C.maxTripNo(allOrders) + 1);
-    const tripNos = C.tripNumbersOf(allOrders).slice();
+    const tripNos = C.tripNumbersOf(planOrders).slice();
     if (tripNos.indexOf(nextTrip) < 0) tripNos.push(nextTrip);
     if (!tripNos.length) tripNos.push(1);
     tripNos.sort(function (a, b) { return a - b; });
     const stats = {};
     tripNos.forEach(function (no) { stats[no] = { count: 0, boxes: 0, trays: 0 }; });
-    allOrders.forEach(function (order) {
+    planOrders.forEach(function (order) {
       const no = C.tripNoOf(order);
       if (!stats[no]) stats[no] = { count: 0, boxes: 0, trays: 0 };
       const count = counts.get(order.id) || { boxes: 0, trays: 0 };
@@ -3956,7 +4010,7 @@
     const areaGroups = [];
     const areaMap = new Map();
     C.sortAreas(state.areas).forEach(function (area) { areaMap.set(area.id, []); });
-    allOrders.forEach(function (order) {
+    planOrders.forEach(function (order) {
       const area = areaById(order.areaId) || fallbackArea();
       if (!areaMap.has(area.id)) areaMap.set(area.id, []);
       areaMap.get(area.id).push(order);
@@ -3995,7 +4049,9 @@
     const html = dateBarHtml('plan-date', date) +
       '<div class="banner blue"><div class="banner-main"><strong>先录单，再排趟</strong>可以整片放入某一趟，也可以单户改趟；已发车锁定的趟不能改。</div></div>' +
       '<div class="card mt-16"><div class="card-title">各趟装载</div>' + tripCards + '</div>' +
-      (allOrders.length ? areaHtml : '<div class="empty"><div class="empty-icon">' + icon('box') + '</div><h3>这天还没有订单</h3></div>');
+      (planOrders.length ? areaHtml : (allOrders.length
+        ? '<div class="empty"><div class="empty-icon">' + icon('box') + '</div><h3>这天没有需要排趟的订单</h3><p>已送达的订单会自动隐藏。</p></div>'
+        : '<div class="empty"><div class="empty-icon">' + icon('box') + '</div><h3>这天还没有订单</h3></div>'));
 
     setScreen({
       title: '排趟',
@@ -4401,7 +4457,7 @@
       '</div></div>' +
       '<div class="card"><div class="card-title">装车和送货怎么用</div><div class="small" style="line-height:1.8;">' +
       '装车页默认是倒序：本趟第 1 站最后装，最后一站最先装。<br>' +
-      '装车卡显示全部品种和每件斤数；散盘品种称重只填一个总重（例如 3 盘共 10 斤）；称重弹窗顶部有“下一件”按钮；顶部显示三轮车参考件数、散盘和送货单总数，并默认展开本趟散盘汇总（按品种 + 客户）；上完最后一户在下面点发车。<br>' +
+      '装车卡显示全部品种和每件斤数；散盘品种称重只填一个总重（例如 3 盘共 10 斤）；称重弹窗顶部有“下一件”按钮；顶部显示三轮车参考件数、散盘和送货单总数，并默认展开“本趟盐蛋 / 皮蛋、本趟散盘、送货单”三块汇总；点散盘里的客户名字可直接打开该客户称重弹窗；上完最后一户在下面点发车。<br>' +
       '临时加单会排在本趟最后；点“调整顺序”会自动显示送货顺序，改完点“完成调整”自动回装车顺序。<br>' +
       '点发车会弹出“发车前检查”（未称重蓝色、未填金额橙色、板车暗红），确认后本趟默认全部已装车并锁定，直接进入本趟清单；要改订单/斤数点“解锁修改”；现金金额发车后、结束后都可以直接补录，不用解锁；本趟清单有户数/装车件数汇总和客户编号，点 copy 复制文字给同事。<br>' +
       '送货页按片区集中，片区标题显示单数、件数和散盘；订单行显示全部品种、斤数和右上方件数；点客户名看电话、地图、明细；勾选直接确认送达；取消勾选会先弹撤销提示；送达后整单文字划线。<br>' +
@@ -4411,7 +4467,7 @@
       '</div></div>' +
       '<div class="card"><div class="card-title">路线和排趟</div><div class="small" style="line-height:1.8;">' +
       '更多 → 片区路线：设置每个片区客户的固定送货顺序，越靠前越先送。<br>' +
-      '更多 → 排趟：录完订单后，按区域整片放入某一趟，或单户改趟；已发车锁定的趟不能改。<br>' +
+      '更多 → 排趟：录完订单后，按区域整片放入某一趟，或单户改趟；已送达的订单会自动隐藏，只排还没送的；已发车锁定的趟不能改。<br>' +
       '设置里可以改三轮车约 20 件、板车每次约 4 件的参考容量。<br>' +
       '</div></div>' +
       '<div class="card"><div class="card-title">件数怎么算</div><div class="small" style="line-height:1.8;">' +
@@ -4654,7 +4710,7 @@
     });
   }
 
-  function openWeighDialog(orderId, tripNo) {
+  function openWeighDialog(orderId, tripNo, focusLineId) {
     Promise.all([DB.getOrder(orderId), DB.getOrderLines(orderId)]).then(function (results) {
       const order = results[0];
       const lines = results[1] || [];
@@ -4751,6 +4807,10 @@
       if (nextBtn) nextBtn.addEventListener('click', goNextWeigh);
       const firstEmpty = weighInputs.findIndex(function (input) { return input.value.trim() === ''; });
       activeIndex = firstEmpty >= 0 ? firstEmpty : 0;
+      if (focusLineId) {
+        const targetIndex = weighInputs.findIndex(function (input) { return input.getAttribute('data-weigh-line') === focusLineId; });
+        if (targetIndex >= 0) activeIndex = targetIndex;
+      }
       updateSummary();
       updateProgress();
       if (weighInputs[activeIndex]) {
@@ -4962,17 +5022,38 @@
       '<div class="small muted mt-8">本趟 ' + orders.length + ' 单' + (totalAmount ? ' · 总金额 ' + money(totalAmount) : '') + ' · 已送 ' + deliveredCount + ' 单</div>' +
       '<div class="small muted mt-4">三轮车 ' + numberText(tripCounts.boxes) + ' / ' + numberText(state.tricycleCapacity) + ' 件 · 散盘 ' + numberText(tripCounts.trays) + ' 盘' + (paperCount ? ' · 送货单 ' + numberText(paperCount) + ' 张' : '') + '</div>' +
       (overTricycle ? '<div class="banner mt-8"><div class="banner-main"><strong>三轮车约 ' + numberText(state.tricycleCapacity) + ' 件，当前 ' + numberText(tripCounts.boxes) + ' 件</strong>散盘另算，注意摆放。</div></div>' : '');
+    const saltGroups = orders.length ? saltEggSummaryGroups(orders, linesByOrder) : [];
     const trayGroups = orders.length ? traySummaryGroups(orders, linesByOrder) : [];
+    const paperCustomers = orders.length ? paperNoteCustomers(orders) : [];
+    const saltTotal = C.round2(C.sumBy(saltGroups, function (group) { return group.total; }));
     const trayTotal = C.round2(C.sumBy(trayGroups, function (group) { return group.total; }));
-    const trayCard = trayGroups.length
-      ? '<div class="card tray-summary"><div class="tray-summary-head"><strong>本趟散盘 · 共 ' + numberText(trayTotal) + ' 盘</strong></div>' +
+    const saltUnit = saltGroups.length && saltGroups.every(function (group) { return group.unit === saltGroups[0].unit; }) ? saltGroups[0].unit : '件';
+    const loadCardParts = [];
+    if (saltGroups.length) {
+      loadCardParts.push('<div class="load-summary-card salt"><div class="load-card-head"><strong>本趟盐蛋 / 皮蛋</strong><span>共 ' + numberText(saltTotal) + ' ' + esc(saltUnit) + '</span></div>' +
+        saltGroups.map(function (group) {
+          return '<div class="load-prod-row"><strong>' + esc(group.name) + '</strong><span>' + numberText(group.total) + ' ' + esc(group.unit) + '</span></div>' +
+            '<div class="load-cust-line">' + group.customers.map(function (customer) {
+              return esc(customer.name) + ' ' + numberText(customer.qty) + ' ' + esc(group.unit);
+            }).join(' · ') + '</div>';
+        }).join('') + '</div>');
+    }
+    if (trayGroups.length) {
+      loadCardParts.push('<div class="load-summary-card tray"><div class="load-card-head"><strong>本趟散盘</strong><span>共 ' + numberText(trayTotal) + ' 盘</span></div>' +
         trayGroups.map(function (group) {
-          return '<div class="tray-group"><div class="tray-group-head"><strong>' + esc(group.name) + '</strong><span>' + numberText(group.total) + ' 盘</span></div>' +
-            '<div class="tray-customers">' + group.customers.map(function (customer) {
-              return esc(customer.name) + ' ' + numberText(customer.qty) + ' 盘';
-            }).join(' · ') + '</div></div>';
-        }).join('') + '</div>'
-      : '';
+          return '<div class="load-prod-row"><strong>' + esc(group.name) + '</strong><span>' + numberText(group.total) + ' 盘</span></div>' +
+            '<div class="load-cust-line">' + group.customers.map(function (customer) {
+              const text = esc(customer.name) + ' ' + numberText(customer.qty) + ' 盘';
+              if (locked) return '<span class="load-cust-text">' + text + '</span>';
+              return '<button type="button" class="load-cust-link" data-load-weigh-order="' + escAttr(customer.orderId) + '" data-load-weigh-line="' + escAttr(customer.lineId) + '">' + text + '<span class="ar">›</span></button>';
+            }).join('<span class="sep">·</span>') + '</div>';
+        }).join('') + '</div>');
+    }
+    if (paperCustomers.length) {
+      loadCardParts.push('<div class="load-summary-card doc"><div class="load-card-head"><strong>送货单</strong><span>' + numberText(paperCustomers.length) + ' 张</span></div>' +
+        '<div class="load-cust-line">' + paperCustomers.map(function (name) { return esc(name); }).join(' · ') + '</div></div>');
+    }
+    const loadCards = loadCardParts.length ? '<div class="load-cards">' + loadCardParts.join('') + '</div>' : '';
 
     const sortRow = (!orders.length || locked)
       ? ''
@@ -5001,7 +5082,7 @@
       tripTabsHtml(allOrders, tripNo) +
       lockBannerHtml(date, tripNo) +
       toolbar +
-      (orders.length ? summary + trayCard + sortRow + sortingBanner + '<div class="section">' + cardsHtml + '</div>' + departRow +
+      (orders.length ? summary + loadCards + sortRow + sortingBanner + '<div class="section">' + cardsHtml + '</div>' + departRow +
         dayTotal : emptyHtml);
 
     setScreen({
@@ -5101,6 +5182,12 @@
     $$('[data-amount-order]').forEach(function (button) {
       button.addEventListener('click', function () {
         openAmountDialog(button.getAttribute('data-amount-order'), tripNo);
+      });
+    });
+
+    $$('[data-load-weigh-order]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        openWeighDialog(button.getAttribute('data-load-weigh-order'), tripNo, button.getAttribute('data-load-weigh-line') || '');
       });
     });
 
